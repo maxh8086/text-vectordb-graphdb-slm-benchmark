@@ -1,0 +1,20 @@
+"""Input values the notebook assigns before it calls the pipeline modules."""
+CORPUS_DIR = None
+EFFICIENCY_ACCURACY_TOLERANCE_PP = None
+FX_RATES_PATH = None
+IN_COLAB = None
+KUZU_DB_PATH = None
+OLLAMA_BASE_URL = None
+OLLAMA_EMBED_MODEL = None
+OLLAMA_MODEL = None
+INFERENCE_BACKEND = "transformers"
+EMBEDDING_BACKEND = "transformers"
+TRANSFORMERS_MODEL_ID = "Qwen/Qwen2.5-3B-Instruct"
+TRANSFORMERS_EMBEDDING_MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
+MODEL_CACHE_DIR = None
+LOAD_MODEL_IN_4BIT = True
+PLAIN_OVERFLOW_FRACTION = None
+PLAIN_TEXT_NUM_CTX = None
+VECTOR_BATCH_SIZE = None
+VECTOR_COLLECTION_NAME = None
+VECTOR_QUERY = None

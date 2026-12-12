@@ -1,0 +1,36 @@
+# Local Python environments and generated files
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.codebase-memory/
+
+# Local model and application caches
+.cache/
+model_cache/
+chroma_db/
+**/.chroma_order_comparison/
+
+# Local databases, archives, logs, and temporary execution artifacts
+/data.zip
+/data/extraction_tests/
+/data/benchmark_runs/
+/data/corpora/_replaced/
+/data/corpora/pdf_files/.DS_Store
+/graph_db_kuzu
+/graph_db_kuzu*
+
+# Colab/runtime state
+.ipynb_checkpoints/
+
+# Superseded notebooks/scripts retained locally, not part of the Transformers release
+/Text_vs_VectorDB_vsGraphDB_processing_using_SLM - v1.ipynb
+/Text_vs_VectorDB_vsGraphDB_processing_using_SLM.ipynb
+/Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v2.ipynb
+/scripts/set_ollama_dual_model_env.ps1
+
+# Superseded corpus indexes and gold-key snapshots
+/data/corpora/*.before_*
+/data/corpora/manifest.before_*

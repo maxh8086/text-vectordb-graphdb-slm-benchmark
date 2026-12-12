@@ -4,10 +4,29 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 import json
+import logging
+import os
 import re
 import time
 
 from graphdb_pipeline import config
+
+
+class _ExpectedTiedWeightReportFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "LOAD REPORT" not in message or "lm_head.weight" not in message:
+            return True
+        missing = [line for line in message.splitlines() if "MISSING" in line]
+        return not (len(missing) == 1 and "lm_head.weight" in missing[0])
+
+
+class _AnonymousHubNoticeFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "You are sending unauthenticated requests to the HF Hub" not in record.getMessage()
+
+
+logging.getLogger("huggingface_hub.utils._http").addFilter(_AnonymousHubNoticeFilter())
 
 
 def _cache_path() -> str | None:
@@ -17,7 +36,7 @@ def _cache_path() -> str | None:
 @lru_cache(maxsize=2)
 def _load_generator(model_id: str, cache_dir: str | None, load_in_4bit: bool):
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoConfig
 
     if not torch.cuda.is_available():
         raise RuntimeError(
@@ -25,10 +44,22 @@ def _load_generator(model_id: str, cache_dir: str | None, load_in_4bit: bool):
             "CPU fallback is supported only for embeddings."
         )
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, cache_dir=cache_dir)
+    model_config = AutoConfig.from_pretrained(model_id, cache_dir=cache_dir)
+    is_gemma4 = getattr(model_config, "model_type", None) == "gemma4"
+    if is_gemma4:
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+
+        tokenizer = AutoProcessor.from_pretrained(model_id, cache_dir=cache_dir, padding_side="left")
+        model_class = AutoModelForImageTextToText
+    else:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(model_id, cache_dir=cache_dir)
+        model_class = AutoModelForCausalLM
     options: dict[str, Any] = {
         "cache_dir": cache_dir,
-        "device_map": {"": torch.cuda.current_device()},
+        "config": model_config,
+        "device_map": "auto" if is_gemma4 else {"": torch.cuda.current_device()},
     }
     if load_in_4bit:
         from transformers import BitsAndBytesConfig
@@ -41,7 +72,17 @@ def _load_generator(model_id: str, cache_dir: str | None, load_in_4bit: bool):
         )
     else:
         options["torch_dtype"] = torch.float16 if torch.cuda.is_available() else torch.float32
-    model = AutoModelForCausalLM.from_pretrained(model_id, **options)
+    report_logger = logging.getLogger("transformers.modeling_utils")
+    tied_weight_filter = _ExpectedTiedWeightReportFilter()
+    if getattr(model_config, "tie_word_embeddings", False):
+        report_logger.addFilter(tied_weight_filter)
+    try:
+        model = model_class.from_pretrained(model_id, **options)
+    finally:
+        if getattr(model_config, "tie_word_embeddings", False):
+            report_logger.removeFilter(tied_weight_filter)
+    if getattr(model_config, "tie_word_embeddings", False):
+        model.tie_weights()
     model.eval()
     return tokenizer, model
 
@@ -65,25 +106,40 @@ def generate_json(
         {"role": "system", "content": f"{system_prompt}\n\n{schema_prompt}"},
         {"role": "user", "content": user_prompt},
     ]
-    encoded = tokenizer.apply_chat_template(
-        messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
-    )
+    is_gemma4 = getattr(getattr(model, "config", None), "model_type", None) == "gemma4"
+    if is_gemma4:
+        encoded = tokenizer.apply_chat_template(
+            messages, tokenize=True, add_generation_prompt=True,
+            return_tensors="pt", return_dict=True,
+        )
+    else:
+        encoded = tokenizer.apply_chat_template(
+            messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
+        )
     input_device = model.get_input_embeddings().weight.device
     encoded = {key: value.to(input_device) for key, value in encoded.items()}
     prompt_tokens = int(encoded["input_ids"].shape[-1])
     started = time.perf_counter()
     import torch
 
+    pad_token_id = getattr(tokenizer, "eos_token_id", None)
+    if pad_token_id is None:
+        pad_token_id = getattr(getattr(tokenizer, "tokenizer", None), "eos_token_id", None)
+    if pad_token_id is None:
+        pad_token_id = model.generation_config.pad_token_id
     with torch.inference_mode():
         output = model.generate(
             **encoded,
             max_new_tokens=max_new_tokens,
             do_sample=False,
-            pad_token_id=tokenizer.eos_token_id,
+            pad_token_id=pad_token_id,
         )
     elapsed = time.perf_counter() - started
-    generated = output[0, prompt_tokens:]
-    text = tokenizer.decode(generated, skip_special_tokens=True).strip()
+    generated = output[:, prompt_tokens:]
+    if is_gemma4:
+        text = tokenizer.batch_decode(generated, skip_special_tokens=True)[0].strip()
+    else:
+        text = tokenizer.decode(generated[0], skip_special_tokens=True).strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
     if not text:
         raise ValueError(f"Transformers returned no answer for {model_id}")

@@ -10,15 +10,12 @@ import urllib.request
 
 OLLAMA_SERVE_TIMEOUT_SECONDS = 90
 
-# Keep the embedding model (nomic-embed-text) and the chat model (gemma) resident between calls.
-# Without this, Ollama unloads a model after its default idle timeout and reloads it on the next
-# call, so the 8 GB GPU keeps swapping models and spilling into shared memory.
+# Keep the selected GGUF model resident between calls.
 OLLAMA_KEEP_ALIVE = "30m"
 
-# Server settings that let both models fit together on an 8 GB GPU. Ollama sizes the KV cache per
-# parallel slot, so NUM_PARALLEL=1 avoids multiplying the 65,536-token context across slots.
+# One parallel slot limits peak memory for the 9B Q4_K_M model.
 OLLAMA_SERVER_ENV = {
-    "OLLAMA_MAX_LOADED_MODELS": "2",
+    "OLLAMA_MAX_LOADED_MODELS": "1",
     "OLLAMA_NUM_PARALLEL": "1",
     "OLLAMA_KEEP_ALIVE": OLLAMA_KEEP_ALIVE,
     "OLLAMA_FLASH_ATTENTION": "1",
@@ -49,7 +46,24 @@ def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> Non
         if not in_colab:
             raise RuntimeError(f"Ollama is not reachable at {base_url}. Start it with `ollama serve`.")
         if shutil.which("ollama") is None:
-            subprocess.run("curl -fsSL https://ollama.com/install.sh | sh", shell=True, check=True)
+            if shutil.which("zstd") is None:
+                print("Installing Ollama's zstd archive dependency through apt...")
+                subprocess.run(["apt-get", "update", "-qq"], check=True)
+                subprocess.run(["apt-get", "install", "-y", "zstd"], check=True)
+            install = subprocess.run(
+                ["bash", "-o", "pipefail", "-c", "curl -fsSL https://ollama.com/install.sh | sh"],
+                capture_output=True,
+                text=True,
+            )
+            if install.returncode:
+                details = (install.stderr or install.stdout).strip()
+                raise RuntimeError(
+                    f"Ollama installation failed with exit code {install.returncode}: {details[-4000:]}"
+                )
+            if install.stdout.strip():
+                print(install.stdout.strip())
+            if install.stderr.strip():
+                print(install.stderr.strip())
         subprocess.Popen(
             ["ollama", "serve"],
             env={**os.environ, **OLLAMA_SERVER_ENV, "OLLAMA_HOST": "127.0.0.1:11434"},

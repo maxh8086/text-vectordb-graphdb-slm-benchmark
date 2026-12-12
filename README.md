@@ -1,6 +1,6 @@
 # Text, Vector DB, and Graph DB Benchmark for SLMs
 
-Compare plain-text, vector-retrieval, and graph-retrieval approaches for classifying exchange filings and extracting order details. The benchmark uses Hugging Face Transformers for GPU-only generation and cached Sentence Transformers embeddings; Chroma and Kùzu provide the retrieval stores.
+Compare plain-text, vector-retrieval, and graph-retrieval approaches for classifying exchange filings and extracting order details. Ollama runs the selected Q4_K_M GGUF generation model; cached Sentence Transformers provide embeddings, while Chroma and Kùzu provide the retrieval stores.
 
 ## Repository contents and data
 
@@ -12,12 +12,12 @@ The `data/corpora` benchmark corpus (PDFs, manifest, evaluation keys, and FX rat
 
 1. In Colab, choose **Runtime → Change runtime type → T4 GPU** (or another CUDA GPU). Generation requires a CUDA GPU; only embeddings may fall back to CPU.
 2. Open `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v3.ipynb` in Colab and run from the top. Dependency setup installs only missing packages. The project bootstrap clones this public repository into the Colab runtime, where its corpus and graph store remain available for the session; there is no token or ZIP upload.
-3. Hugging Face offline mode is enabled. Model weights must already be available in the configured Hugging Face cache before inference. Set `MODEL_CACHE_DIR` as needed; a Colab runtime's local cache is temporary and does not survive runtime deletion.
+3. By default the notebook pulls `gemma4-q4km` from Hugging Face through Ollama. Set `MODEL_PRESET=qwen35-q4km` to switch to Qwen 3.5 9B Q4_K_M. Ollama keeps model files in its own cache; the first pull downloads several gigabytes.
 4. The public repository clone is cached only in the active Colab runtime. Colab downloads the repository and dataset for execution; make project changes and push them from your local checkout.
 
 ## Run locally
 
-Use a Python environment with the dependencies listed by the notebook setup cell, open the notebook from this project directory, and select a CUDA-enabled kernel for generation. The notebook's setup checks the active kernel and installs only missing dependencies.
+Use a Python environment with the dependencies listed by the notebook setup cell, install Ollama and start its service, then open the notebook from this project directory. Select a CUDA-enabled runtime for GPU-backed Ollama inference. The notebook's setup checks the active kernel and installs only missing Python dependencies.
 
 ## Tests
 

@@ -17,9 +17,12 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
     technical_errors = sum(row["status"] != "ok" for row in rows)
     wrong_answers = sum(row["status"] == "ok" and not row["row_correct"] for row in rows)
 
+    def percentage(value):
+        return "not available" if value is None else f"{value:.1f}%"
+
     def metric(label, value, target, color, explanation):
         """Render one labeled score card, including its target and pass/fail color."""
-        shown = "not available" if value is None else f"{value:.1f}%"
+        shown = percentage(value)
         return (
             "<div style='padding:12px;background:var(--vscode-editorWidget-background,#f6f8fa);"
             "border:1px solid var(--vscode-panel-border,#d0d7de);border-radius:8px'>"
@@ -28,8 +31,9 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         )
 
     split_rows = "".join(
-        f"<tr><td>{code}</td><td>{stats['rows']}</td><td>{stats['event_accuracy_pct']:.1f}%</td>"
-        f"<td>{stats['row_accuracy_pct']:.1f}%</td><td>{stats['real_order_retention_pct']:.1f}%</td></tr>"
+        f"<tr><td>{code}</td><td>{stats['rows']}</td><td>{percentage(stats['event_accuracy_pct'])}</td>"
+        f"<td>{percentage(stats['row_accuracy_pct'])}</td>"
+        f"<td>{percentage(stats['real_order_retention_pct'])}</td></tr>"
         for code, stats in result["by_split"].items()
     )
     failures = [row for row in rows if not row["row_correct"]]

@@ -18,6 +18,8 @@ OLLAMA_KEEP_ALIVE = "30m"
 
 # One parallel slot limits peak memory for the 9B Q4_K_M model.
 OLLAMA_SERVER_ENV = {
+    "OLLAMA_CONTEXT_LENGTH": "32768",
+    "OLLAMA_KV_CACHE_TYPE": "q8_0",
     "OLLAMA_MAX_LOADED_MODELS": "1",
     "OLLAMA_NUM_PARALLEL": "1",
     "OLLAMA_KEEP_ALIVE": OLLAMA_KEEP_ALIVE,
@@ -110,6 +112,13 @@ def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> Non
                 raise RuntimeError(f"Ollama did not start within {OLLAMA_SERVE_TIMEOUT_SECONDS} seconds")
             time.sleep(1)
     print(f"[Preflight] Ollama server status: UP ({base_url})")
+    print(
+        "[Preflight] Ollama server settings: "
+        f"context={OLLAMA_SERVER_ENV['OLLAMA_CONTEXT_LENGTH']}, "
+        f"kv_cache={OLLAMA_SERVER_ENV['OLLAMA_KV_CACHE_TYPE']}, "
+        f"parallel={OLLAMA_SERVER_ENV['OLLAMA_NUM_PARALLEL']}, "
+        f"max_loaded={OLLAMA_SERVER_ENV['OLLAMA_MAX_LOADED_MODELS']}"
+    )
     present = _ollama_model_names(base_url)
     for name in models:
         if name not in present and f"{name}:latest" not in present:

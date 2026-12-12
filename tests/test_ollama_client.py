@@ -23,6 +23,21 @@ class EnsureOllamaReadyTests(unittest.TestCase):
         self.assertIn("Ollama server status: UP", output.getvalue())
         self.assertIn("Ollama model status: DOWNLOADED", output.getvalue())
 
+    def test_starts_server_with_memory_saving_environment(self):
+        model = "hf.co/example/model:Q4_K_M"
+
+        with patch.object(ollama_client, "_ollama_up", side_effect=[False, True]), \
+             patch.object(ollama_client.shutil, "which", return_value="/usr/bin/ollama"), \
+             patch.object(ollama_client.subprocess, "Popen") as popen, \
+             patch.object(ollama_client, "_ollama_model_names", return_value={model}), \
+             patch.object(ollama_client, "_check_chat_response"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            ollama_client.ensure_ollama_ready("http://127.0.0.1:11434", [model], True)
+
+        server_env = popen.call_args.kwargs["env"]
+        self.assertEqual(server_env["OLLAMA_KV_CACHE_TYPE"], "q8_0")
+        self.assertEqual(server_env["OLLAMA_CONTEXT_LENGTH"], "32768")
+
     def test_pulls_missing_model_and_verifies_it_is_available(self):
         model = "hf.co/example/model:Q4_K_M"
         output = io.StringIO()

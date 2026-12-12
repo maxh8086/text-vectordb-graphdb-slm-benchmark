@@ -4,15 +4,16 @@ Compare plain-text, vector-retrieval, and graph-retrieval approaches for classif
 
 ## Repository contents and data
 
-The `data/corpora` benchmark corpus (PDFs, manifest, evaluation keys, and FX rates) and the prepared Kùzu store are checked into this **private** repository so a Colab checkout gets the required files directly. They are not transferred as a ZIP. Local virtual environments, Chroma indexes, extraction-test assets, run logs, and the `data.zip` workspace archive are excluded. The vector index can be regenerated from the Kùzu corpus passages.
+The `data/corpora` benchmark corpus (PDFs, manifest, evaluation keys, and FX rates) and the prepared Kùzu store are checked into this **public** repository so a Colab checkout gets the required files directly. They are not transferred as a ZIP. Local virtual environments, Chroma indexes, extraction-test assets, run logs, and the `data.zip` workspace archive are excluded. The vector index can be regenerated from the Kùzu corpus passages.
+
+**Public-data notice:** The corpus and evaluation answer keys are public in this repository. Do not use these answer keys for a blind evaluation.
 
 ## Run in Google Colab
 
 1. In Colab, choose **Runtime → Change runtime type → T4 GPU** (or another CUDA GPU). Generation requires a CUDA GPU; only embeddings may fall back to CPU.
-2. Add a GitHub fine-grained personal access token with **read-only Contents access** as a Colab secret named `GH_TOKEN`. Enable notebook access to the secret when prompted. Never paste the token into a notebook cell or commit it.
-3. Open `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v3.ipynb` in Colab and run from the top. Dependency setup installs only missing packages. The project bootstrap clones this repository into the Colab runtime, where its corpus and graph store remain available for the session; there is no project or corpus ZIP upload.
-4. Hugging Face offline mode is enabled. Model weights must already be available in the configured Hugging Face cache before inference. Set `MODEL_CACHE_DIR` as needed; a Colab runtime's local cache is temporary and does not survive runtime deletion.
-5. The private repository clone is cached only in the active Colab runtime. Edit and commit project files from your local checkout on this system; Colab only downloads the repository and dataset for execution.
+2. Open `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v3.ipynb` in Colab and run from the top. Dependency setup installs only missing packages. The project bootstrap clones this public repository into the Colab runtime, where its corpus and graph store remain available for the session; there is no token or ZIP upload.
+3. Hugging Face offline mode is enabled. Model weights must already be available in the configured Hugging Face cache before inference. Set `MODEL_CACHE_DIR` as needed; a Colab runtime's local cache is temporary and does not survive runtime deletion.
+4. The public repository clone is cached only in the active Colab runtime. Colab downloads the repository and dataset for execution; make project changes and push them from your local checkout.
 
 ## Run locally
 

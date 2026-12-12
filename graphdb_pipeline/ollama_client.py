@@ -41,7 +41,7 @@ def _ollama_model_names(base_url: str) -> set[str]:
 
 
 def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> None:
-    """Start Ollama on Colab if needed, then pull any missing model; locally, only report a missing server."""
+    """Verify Ollama and required models before the notebook starts inference."""
     if not _ollama_up(base_url):
         if not in_colab:
             raise RuntimeError(f"Ollama is not reachable at {base_url}. Start it with `ollama serve`.")
@@ -75,8 +75,13 @@ def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> Non
             if time.time() > deadline:
                 raise RuntimeError(f"Ollama did not start within {OLLAMA_SERVE_TIMEOUT_SECONDS} seconds")
             time.sleep(1)
+    print(f"Ollama server is up at {base_url}.")
     present = _ollama_model_names(base_url)
     for name in models:
         if name not in present and f"{name}:latest" not in present:
-            print(f"Pulling {name} ...")
+            print(f"Model {name} is not downloaded; pulling it now ...")
             subprocess.run(["ollama", "pull", name], check=True)
+            present = _ollama_model_names(base_url)
+        if name not in present and f"{name}:latest" not in present:
+            raise RuntimeError(f"Ollama model {name!r} is still unavailable after pull")
+        print(f"Ollama model is downloaded and ready: {name}")

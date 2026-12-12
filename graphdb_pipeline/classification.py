@@ -317,7 +317,7 @@ def _classify_once(
                     {"role": "user", "content": user_prompt},
                 ],
             },
-            timeout=180,
+            timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         payload = response.json()

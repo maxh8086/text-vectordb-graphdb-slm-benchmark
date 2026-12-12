@@ -75,7 +75,7 @@ def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> Non
             if time.time() > deadline:
                 raise RuntimeError(f"Ollama did not start within {OLLAMA_SERVE_TIMEOUT_SECONDS} seconds")
             time.sleep(1)
-    print(f"Ollama server is up at {base_url}.")
+    print(f"[Preflight] Ollama server status: UP ({base_url})")
     present = _ollama_model_names(base_url)
     for name in models:
         if name not in present and f"{name}:latest" not in present:
@@ -84,4 +84,4 @@ def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> Non
             present = _ollama_model_names(base_url)
         if name not in present and f"{name}:latest" not in present:
             raise RuntimeError(f"Ollama model {name!r} is still unavailable after pull")
-        print(f"Ollama model is downloaded and ready: {name}")
+        print(f"[Preflight] Ollama model status: DOWNLOADED ({name})")

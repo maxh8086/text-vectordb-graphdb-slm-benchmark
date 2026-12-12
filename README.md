@@ -4,7 +4,7 @@ Compare plain-text, vector-retrieval, and graph-retrieval approaches for classif
 
 ## Repository contents and data
 
-The `data/corpora` benchmark corpus (PDFs, manifest, evaluation keys, and FX rates) and the prepared Kùzu store are checked into this **public** repository so a Colab checkout gets the required files directly. They are not transferred as a ZIP. Local virtual environments, Chroma indexes, extraction-test assets, run logs, and the `data.zip` workspace archive are excluded. The vector index can be regenerated from the Kùzu corpus passages.
+The `data/corpora` benchmark corpus (PDFs, manifest, evaluation keys, and FX rates) is checked into this **public** repository so a Colab checkout gets the required source files directly. The Kùzu graph database and Chroma vector index are generated locally from the corpus and ignored by Git; each fresh clone builds a new graph database and vector index during execution. They are not transferred as a ZIP. Local virtual environments, extraction-test assets, run logs, and the `data.zip` workspace archive are excluded.
 
 **Public-data notice:** The corpus and evaluation answer keys are public in this repository. Do not use these answer keys for a blind evaluation.
 

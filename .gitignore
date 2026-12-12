@@ -34,3 +34,7 @@ chroma_db/
 # Superseded corpus indexes and gold-key snapshots
 /data/corpora/*.before_*
 /data/corpora/manifest.before_*
+
+/data/graph_db_kuzu_v3
+
+/data/corpora/.chroma_order_comparison/

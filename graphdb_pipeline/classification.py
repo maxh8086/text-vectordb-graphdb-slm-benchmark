@@ -11,7 +11,7 @@ import time
 import requests
 
 from graphdb_pipeline import config
-from graphdb_pipeline.ollama_client import OLLAMA_KEEP_ALIVE, _tail_ollama_log
+from graphdb_pipeline.ollama_client import OLLAMA_KEEP_ALIVE, _is_hf_qwen35, _tail_ollama_log
 
 
 ORDER_EVENTS = {"new_order", "results_or_order_book", "other"}
@@ -26,7 +26,7 @@ ORDER_STAGES = {"l1_declared", "loa_received", "contract_signed", "empanelment",
 
 
 
-EVIDENCE_FIELDS = {"event", "role", "stage", "value_inr", "execution_months", "order_amount", "duration", "currency", "unit_price", "order_quantity", "capacity", "contract_period"}
+EVIDENCE_FIELDS = {"event", "role", "stage", "value_inr", "execution_months", "order_amount", "amount_qualifier", "duration", "currency", "unit_price", "order_quantity", "capacity", "contract_period"}
 
 
 
@@ -180,6 +180,34 @@ def _number_in_evidence(number: Any, evidence_texts: list[str]) -> bool:
 
 
 
+def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] | None:
+    """Recover one explicitly cited amount when the model returned only its verbatim quote."""
+    numbers = re.findall(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?", quote)
+    if len(numbers) != 1:
+        return None
+    lowered = quote.lower()
+    unit_match = re.search(r"\b(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b", lowered)
+    currency_match = re.search(r"\b(INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY)\b", quote, re.I)
+    currency = currency_match.group(1).upper() if currency_match else None
+    if currency is None and re.search(r"\u20b9|\bRs\.?", quote, re.I):
+        currency = "INR"
+    elif currency is None and "$" in quote:
+        currency = "USD"
+    if unit_match is None and currency is None:
+        return None
+    raw_unit = unit_match.group(1).lower() if unit_match else "unit"
+    unit = _UNIT_ALIASES.get(raw_unit, raw_unit)
+    if unit in {"crore", "lakh"}:
+        unit = unit.rstrip("s")
+    qualifier = (
+        "lower_bound" if re.search(r"\b(exceed(?:ing|s)?|at least|more than)\b", lowered)
+        else "upper_bound" if re.search(r"\b(up to|not more than|maximum)\b", lowered)
+        else "approximate" if re.search(r"\b(approx(?:imately)?|around|roughly|estimated|estimate)\b", lowered)
+        else "exact"
+    )
+    return float(numbers[0].replace(",", "")), unit, currency, qualifier
+
+
 def _invalid_citations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
     return [row for row in prediction["citations"] if not row["valid"]]
 
@@ -215,6 +243,9 @@ def _classify_once(
             "stage": {"type": "string", "enum": sorted(ORDER_STAGES)},
             # Printed number and scale word only; code multiplies and converts to INR.
             "order_amount": {"type": ["number", "null"]},
+            "amount_qualifier": {"type": ["string", "null"], "enum": [
+                None, "exact", "approximate", "lower_bound", "upper_bound", "range", "other",
+            ]},
             "amount_unit": {"type": ["string", "null"], "enum": [None, *AMOUNT_UNITS]},
             "currency_code": {"type": ["string", "null"], "enum": [None, *CURRENCY_CODES]},
             "duration_value": {"type": ["number", "null"]},
@@ -240,7 +271,7 @@ def _classify_once(
             },
         },
         "required": [
-            "event", "role", "stage", "order_amount", "amount_unit", "currency_code",
+            "event", "role", "stage", "order_amount", "amount_qualifier", "amount_unit", "currency_code",
             "duration_value", "duration_unit", "currency", "unit_price", "order_quantity",
             "capacity", "contract_period", "decision_note", "evidence",
         ],
@@ -254,11 +285,21 @@ def _classify_once(
         "release or periodic order-book update; use other for buyer/awarder transactions, partner "
         "awards, cancellations, progress/completion of an earlier award, or no qualifying order. "
         "role distinguishes receives_work, awards_work, and neither. Do NOT convert or multiply any number. "
-        "For a new_order only: order_amount = the number exactly as printed next to the order value "
-        "(remove thousands separators only). amount_unit = the scale word printed with it (crore, lakh, "
+        "Extract the explicitly stated order or contract value independently of event, role, and stage, "
+        "including earlier awards and buyer-side contracts. Do not substitute aggregate order-book, "
+        "revenue, budget, or unrelated figures. When a single monetary figure is stated, return it as "
+        "a number even if it is approximate, a bound, or otherwise qualified. Cite the amount separately; "
+        "a verbatim_quote is only the source wording, while order_amount is the separate numeric "
+        "amount. order_amount = the number exactly as printed next to the order value (remove thousands "
+        "separators only). amount_unit = the scale word printed with it (crore, lakh, "
         "million, billion, thousand), or 'unit' when the number is printed in full. currency_code = the ISO "
         "code of the currency of that amount. duration_value and duration_unit = the primary execution or "
         "completion period exactly as printed (120 days -> 120 and days; 3.5 years -> 3.5 and years). "
+        "For a single stated order value, extract the printed number without inferring an exact value. "
+        "Set amount_qualifier to exact for an unqualified figure, approximate for 'approximately' or 'estimated', "
+        "lower_bound for 'exceeding' or 'at least', upper_bound for 'up to', or other for a different qualifier. "
+        "Use range with a null order_amount for a range without a single stated figure, and null when no monetary "
+        "order value is disclosed. Preserve the source wording in the decision note and any amount citation. "
         "Return null for amount or duration when there is a range, an estimate band with no single figure, "
         "capacity, tariff, O&M, warranty or PPA tenure, or a calendar date. Do not use an unstated total. "
         "Do not infer missing values. Give an exact source quote for event; quotes for the other fields are optional. "
@@ -271,18 +312,21 @@ def _classify_once(
         "the time to deliver or complete the order. Give capacity and contract_period as stated, or null. "
         "Examples (invented companies, for format only):\n"
         "Example A, Zentra Infra Ltd: \"Order value Approximately INR 725.33 Cr. (Incl. Taxes)\" -> "
-        "order_amount 725.33, amount_unit crore, currency_code INR.\n"
+        "order_amount 725.33, amount_qualifier approximate, amount_unit crore, currency_code INR.\n"
         "Example B, Miro Steel Works Ltd: \"Estimated Contract Value - Rs. 3,26,88,550/- ... Time period 3 Months\" -> "
-        "order_amount 32688550, amount_unit unit, currency_code INR, duration_value 3, duration_unit months.\n"
+        "order_amount 32688550, amount_qualifier approximate, amount_unit unit, currency_code INR, duration_value 3, duration_unit months.\n"
         "Example C, Halvex Systems Inc: \"USD 11 million ... to be completed within 120 days\" -> "
-        "order_amount 11, amount_unit million, currency_code USD, duration_value 120, duration_unit days.\n"
+        "order_amount 11, amount_qualifier exact, amount_unit million, currency_code USD, duration_value 120, duration_unit days.\n"
+        "Example D, Luma Rail Ltd: \"Estimated contract value exceeding Rs. 240 Crore\" -> "
+        "order_amount 240, amount_qualifier lower_bound, amount_unit crore, currency_code INR; "
+        "note that the value exceeds Rs. 240 crore.\n"
         "Do not mix filings."
     )
     user_prompt = (
         f"Listed company: {document['symbol']}\nFiling ID: {document['seq_id']}\n\n"
         f"Evidence passages:\n{context}\n\n"
-        "Return event, role, stage, order_amount, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
-        "evidence citations. Use evidence.field values event, role, stage, order_amount, duration, "
+        "Return event, role, stage, order_amount, amount_qualifier, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
+        "evidence citations. Use evidence.field values event, role, stage, order_amount, amount_qualifier, duration, "
         "currency, unit_price, order_quantity, capacity, or contract_period. Each citation quote must exactly match its node."
         + (f"\n\n{retry_note}" if retry_note else "")
     )
@@ -323,7 +367,7 @@ def _classify_once(
                 {"role": "user", "content": user_prompt},
             ],
         }
-        if not model.startswith("hf.co/"):
+        if _is_hf_qwen35(model) or not model.startswith("hf.co/"):
             chat_payload["think"] = False
         try:
             response = requests.post(
@@ -345,17 +389,24 @@ def _classify_once(
             )
         payload = response.json()
         content = payload.get("message", {}).get("content", "")
+    response_details = (
+        f"model={model}, done_reason={payload.get('done_reason', 'unknown')}, "
+        f"prompt_tokens={payload.get('prompt_eval_count', 'unknown')}, "
+        f"generated_tokens={payload.get('eval_count', 'unknown')}"
+    )
+    filing = f"{document['symbol']} {document['seq_id']}"
     if not isinstance(content, str) or not content.strip():
-        raise ValueError(f"Ollama returned no answer for {document['symbol']} {document['seq_id']}")
+        raise ValueError(f"Model returned no answer for {filing} ({response_details})")
     cleaned_content = content.strip()
     if cleaned_content.startswith("```"):
         cleaned_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned_content, flags=re.IGNORECASE).strip()
-    result = json.loads(cleaned_content)
-    required = {
-        "event", "role", "stage", "order_amount", "amount_unit", "currency_code",
-        "duration_value", "duration_unit", "currency", "unit_price", "order_quantity",
-        "capacity", "contract_period", "decision_note", "evidence",
-    }
+    try:
+        result = json.loads(cleaned_content)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Model returned invalid JSON for {filing} ({response_details}): {exc}") from exc
+    required = set(response_schema["required"])
+    if isinstance(result, dict):
+        result.setdefault("amount_qualifier", None)
     if not isinstance(result, dict) or set(result) != required:
         raise ValueError(f"Model returned an invalid structured result: {result!r}")
     if result["event"] not in ORDER_EVENTS or result["role"] not in ORDER_ROLES or result["stage"] not in ORDER_STAGES:
@@ -373,6 +424,9 @@ def _classify_once(
         if result[field] is not None and result[field] not in allowed:
             raise ValueError(f"Model returned an invalid {field}: {result[field]!r}")
 
+    qualifier = result["amount_qualifier"]
+    if qualifier not in response_schema["properties"]["amount_qualifier"]["enum"]:
+        result["amount_qualifier"] = "other" if result["order_amount"] is not None else None
     for field in ("currency", "unit_price", "order_quantity", "capacity", "contract_period"):
         if result[field] is not None and not isinstance(result[field], str):
             raise ValueError(f"Model returned an invalid {field}: {result[field]!r}")
@@ -398,6 +452,18 @@ def _classify_once(
             "page": source["page"] if source else None,
         })
 
+    if result["order_amount"] is None and result["amount_qualifier"] != "range":
+        for citation in citations:
+            if citation["field"] not in {"order_amount", "amount_qualifier"} or not citation["valid"]:
+                continue
+            recovered = _amount_from_quote(citation["verbatim_quote"])
+            if recovered:
+                result["order_amount"], inferred_unit, inferred_currency, inferred_qualifier = recovered
+                result["amount_unit"] = result["amount_unit"] or inferred_unit
+                result["currency_code"] = result["currency_code"] or inferred_currency
+                result["amount_qualifier"] = result["amount_qualifier"] or inferred_qualifier
+                break
+
     valid_fields = {_CITATION_ALIASES.get(row["field"], row["field"]) for row in citations if row["valid"]}
     # Only the event needs a valid quote. Numbers and durations are checked for presence in the text instead.
     uncited_claims = [] if "event" in valid_fields else ["event"]
@@ -408,26 +474,24 @@ def _classify_once(
         status = "needs_review"
 
     evidence_texts = [row["text"] for row in evidence]
-    value_inr = None
-    execution_months = None
-    fx = {"fx_rate": None, "fx_date": None, "status": None}
     amount_check = None
+    if result["order_amount"] is not None:
+        amount_check = "found" if _number_in_evidence(result["order_amount"], evidence_texts) else "number_not_in_text"
+    fx = convert_amount_to_inr(
+        result["order_amount"] if amount_check == "found" else None,
+        result["amount_unit"],
+        result["currency_code"],
+        document.get("filing_date"),
+    )
+    value_inr = fx["value_inr"]
+    execution_months = None
     duration_check = None
     if result["event"] != "new_order":
-        for field in ("order_amount", "amount_unit", "currency_code", "duration_value", "duration_unit", "currency", "unit_price", "order_quantity"):
+        for field in ("duration_value", "duration_unit", "currency", "unit_price", "order_quantity"):
             result[field] = None
     else:
-        if result["order_amount"] is not None:
-            amount_check = "found" if _number_in_evidence(result["order_amount"], evidence_texts) else "number_not_in_text"
         if result["duration_value"] is not None:
             duration_check = "found" if _number_in_evidence(result["duration_value"], evidence_texts) else "number_not_in_text"
-        fx = convert_amount_to_inr(
-            result["order_amount"] if amount_check == "found" else None,
-            result["amount_unit"],
-            result["currency_code"],
-            document.get("filing_date"),
-        )
-        value_inr = fx["value_inr"]
         execution_months = convert_duration_to_months(
             result["duration_value"] if duration_check == "found" else None,
             result["duration_unit"],
@@ -454,6 +518,7 @@ def _classify_once(
         "value_inr": value_inr,
         "execution_months": execution_months,
         "order_amount": result["order_amount"],
+        "amount_qualifier": result["amount_qualifier"],
         "amount_unit": result["amount_unit"],
         "currency_code": result["currency_code"],
         "duration_value": result["duration_value"],
@@ -524,7 +589,7 @@ def classify_order_filing(
         second = _classify_once(
             document, evidence, model=model, base_url=base_url, num_ctx=num_ctx, retry_note=retry_note
         )
-    except (ValueError, json.JSONDecodeError, requests.RequestException) as exc:
+    except (ValueError, json.JSONDecodeError, requests.RequestException, RuntimeError) as exc:
         # A failed retry keeps the first attempt's answer; its failures stay recorded in telemetry.
         second = {**first, "telemetry": {**first["telemetry"], "latency_seconds": 0.0, "prompt_eval_count": 0, "eval_count": 0, "model_total_seconds": 0.0, "model_load_seconds": 0.0, "model_prompt_eval_seconds": 0.0, "model_eval_seconds": 0.0}, "uncited_claims": []}
         retry_error = f"{type(exc).__name__}: {exc}"

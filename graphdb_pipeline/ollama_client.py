@@ -5,7 +5,10 @@ import os
 import shutil
 import subprocess
 import time
+import urllib.error
 import urllib.request
+
+from graphdb_pipeline import config
 
 
 OLLAMA_SERVE_TIMEOUT_SECONDS = 90
@@ -40,8 +43,39 @@ def _ollama_model_names(base_url: str) -> set[str]:
 
 
 
+def _check_chat_response(base_url: str, model: str) -> None:
+    """Load the model with a tiny chat request and fail early if inference is unavailable."""
+    payload = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "keep_alive": OLLAMA_KEEP_ALIVE,
+        "options": {"temperature": 0, "num_ctx": 1024, "num_predict": 4},
+        "messages": [{"role": "user", "content": "Reply with only OK."}],
+    }
+    request = urllib.request.Request(
+        base_url.rstrip("/") + "/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(
+            request, timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS
+        ) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Ollama chat preflight failed (HTTP {exc.code}): {details[-2000:]}") from exc
+    except Exception as exc:
+        raise RuntimeError(f"Ollama chat preflight failed: {exc}") from exc
+    content = result.get("message", {}).get("content", "")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Ollama chat preflight returned an empty response")
+
+
 def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> None:
-    """Verify Ollama and required models before the notebook starts inference."""
+    """Verify Ollama, required model downloads, and chat inference before the notebook proceeds."""
     if not _ollama_up(base_url):
         if not in_colab:
             raise RuntimeError(f"Ollama is not reachable at {base_url}. Start it with `ollama serve`.")
@@ -85,3 +119,5 @@ def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> Non
         if name not in present and f"{name}:latest" not in present:
             raise RuntimeError(f"Ollama model {name!r} is still unavailable after pull")
         print(f"[Preflight] Ollama model status: DOWNLOADED ({name})")
+        _check_chat_response(base_url, name)
+        print(f"[Preflight] Ollama chat status: RESPONDING ({name})")

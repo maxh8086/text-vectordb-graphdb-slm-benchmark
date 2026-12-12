@@ -9,10 +9,10 @@ The `data/corpora` benchmark corpus (PDFs, manifest, evaluation keys, and FX rat
 ## Run in Google Colab
 
 1. In Colab, choose **Runtime → Change runtime type → T4 GPU** (or another CUDA GPU). Generation requires a CUDA GPU; only embeddings may fall back to CPU.
-2. Add a GitHub fine-grained personal access token as a Colab secret named `GH_TOKEN`. Grant it read and write access to this private repository (read for cloning; write only if you use the opt-in push cell). Enable notebook access to the secret when prompted. Never paste the token into a notebook cell or commit it.
+2. Add a GitHub fine-grained personal access token with **read-only Contents access** as a Colab secret named `GH_TOKEN`. Enable notebook access to the secret when prompted. Never paste the token into a notebook cell or commit it.
 3. Open `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v3.ipynb` in Colab and run from the top. Dependency setup installs only missing packages. The project bootstrap clones this repository into the Colab runtime, where its corpus and graph store remain available for the session; there is no project or corpus ZIP upload.
 4. Hugging Face offline mode is enabled. Model weights must already be available in the configured Hugging Face cache before inference. Set `MODEL_CACHE_DIR` as needed; a Colab runtime's local cache is temporary and does not survive runtime deletion.
-5. Run the notebook's optional final **Publish Colab changes** cell only when you want to commit and push edits back. It displays pending changes and requires explicit confirmation. The GitHub token is read from the Colab secret, not written into the repository.
+5. The private repository clone is cached only in the active Colab runtime. Edit and commit project files from your local checkout on this system; Colab only downloads the repository and dataset for execution.
 
 ## Run locally
 

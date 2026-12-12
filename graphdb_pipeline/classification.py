@@ -11,7 +11,7 @@ import time
 import requests
 
 from graphdb_pipeline import config
-from graphdb_pipeline.ollama_client import OLLAMA_KEEP_ALIVE
+from graphdb_pipeline.ollama_client import OLLAMA_KEEP_ALIVE, _tail_ollama_log
 
 
 ORDER_EVENTS = {"new_order", "results_or_order_book", "other"}
@@ -303,28 +303,54 @@ def _classify_once(
         }
         model = generated["model"]
     else:
-        response = requests.post(
-            f"{base_url.rstrip('/')}/api/chat",
-            json={
-                "model": model,
-                "stream": False,
-                "think": False,
-                "keep_alive": OLLAMA_KEEP_ALIVE,
-                "format": response_schema,
-                "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": 1200},
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            },
-            timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS,
+        is_custom_hf_gemma4 = model.startswith("hf.co/") and "gemma-4" in model.lower()
+        effective_num_ctx = min(num_ctx, 32768) if is_custom_hf_gemma4 else num_ctx
+        schema_hint = (
+            "Return only one valid JSON object matching this schema, with no markdown or extra keys:\n"
+            + json.dumps(response_schema, separators=(",", ":"))
         )
-        response.raise_for_status()
+        chat_payload = {
+            "model": model,
+            "stream": False,
+            "keep_alive": OLLAMA_KEEP_ALIVE,
+            "format": "json" if is_custom_hf_gemma4 else response_schema,
+            "options": {"temperature": 0, "num_ctx": effective_num_ctx, "num_predict": 1200},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": f"{system_prompt}\n\n{schema_hint}" if is_custom_hf_gemma4 else system_prompt,
+                },
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if not model.startswith("hf.co/"):
+            chat_payload["think"] = False
+        try:
+            response = requests.post(
+                f"{base_url.rstrip('/')}/api/chat",
+                json=chat_payload,
+                timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException as exc:
+            log_tail = _tail_ollama_log()
+            raise RuntimeError(
+                f"Ollama /api/chat request failed: {exc}\n--- Ollama log tail ---\n{log_tail}"
+            ) from exc
+        if not response.ok:
+            details = response.text.strip()
+            log_tail = _tail_ollama_log()
+            raise RuntimeError(
+                f"Ollama /api/chat failed with HTTP {response.status_code}: {details[-4000:]}\n"
+                f"--- Ollama log tail ---\n{log_tail}"
+            )
         payload = response.json()
         content = payload.get("message", {}).get("content", "")
     if not isinstance(content, str) or not content.strip():
         raise ValueError(f"Ollama returned no answer for {document['symbol']} {document['seq_id']}")
-    result = json.loads(content)
+    cleaned_content = content.strip()
+    if cleaned_content.startswith("```"):
+        cleaned_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned_content, flags=re.IGNORECASE).strip()
+    result = json.loads(cleaned_content)
     required = {
         "event", "role", "stage", "order_amount", "amount_unit", "currency_code",
         "duration_value", "duration_unit", "currency", "unit_price", "order_quantity",

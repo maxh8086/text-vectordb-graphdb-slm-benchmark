@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -16,16 +17,23 @@ OLLAMA_SERVE_TIMEOUT_SECONDS = 90
 # Keep the selected GGUF model resident between calls.
 OLLAMA_KEEP_ALIVE = "30m"
 
-# One parallel slot limits peak memory for the 9B Q4_K_M model.
+# Conservative settings for a single GGUF inference model on Colab.
 OLLAMA_SERVER_ENV = {
     "OLLAMA_CONTEXT_LENGTH": "32768",
-    "OLLAMA_KV_CACHE_TYPE": "q8_0",
     "OLLAMA_MAX_LOADED_MODELS": "1",
     "OLLAMA_NUM_PARALLEL": "1",
     "OLLAMA_KEEP_ALIVE": OLLAMA_KEEP_ALIVE,
     "OLLAMA_FLASH_ATTENTION": "1",
 }
 
+
+def _tail_ollama_log(lines: int = 30) -> str:
+    log_path = os.environ.get("OLLAMA_LOG_PATH", os.path.join(tempfile.gettempdir(), "ollama.log"))
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as server_log:
+            return "".join(server_log.readlines()[-lines:]).strip()
+    except OSError:
+        return ""
 
 
 def _ollama_up(base_url: str) -> bool:
@@ -50,11 +58,12 @@ def _check_chat_response(base_url: str, model: str) -> None:
     payload = {
         "model": model,
         "stream": False,
-        "think": False,
         "keep_alive": OLLAMA_KEEP_ALIVE,
-        "options": {"temperature": 0, "num_ctx": 1024, "num_predict": 4},
+        "options": {"temperature": 0, "num_ctx": 1024, "num_predict": 16},
         "messages": [{"role": "user", "content": "Reply with only OK."}],
     }
+    if not model.startswith("hf.co/"):
+        payload["think"] = False
     request = urllib.request.Request(
         base_url.rstrip("/") + "/api/chat",
         data=json.dumps(payload).encode("utf-8"),
@@ -68,9 +77,16 @@ def _check_chat_response(base_url: str, model: str) -> None:
             result = json.load(response)
     except urllib.error.HTTPError as exc:
         details = exc.read().decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"Ollama chat preflight failed (HTTP {exc.code}): {details[-2000:]}") from exc
+        log_tail = _tail_ollama_log()
+        raise RuntimeError(
+            f"Ollama chat preflight failed (HTTP {exc.code}): {details[-2000:]}\n"
+            f"--- Ollama log tail ---\n{log_tail}"
+        ) from exc
     except Exception as exc:
-        raise RuntimeError(f"Ollama chat preflight failed: {exc}") from exc
+        log_tail = _tail_ollama_log()
+        raise RuntimeError(
+            f"Ollama chat preflight failed: {exc}\n--- Ollama log tail ---\n{log_tail}"
+        ) from exc
     content = result.get("message", {}).get("content", "")
     if not isinstance(content, str) or not content.strip():
         raise RuntimeError("Ollama chat preflight returned an empty response")
@@ -100,22 +116,27 @@ def ensure_ollama_ready(base_url: str, models: list[str], in_colab: bool) -> Non
                 print(install.stdout.strip())
             if install.stderr.strip():
                 print(install.stderr.strip())
-        subprocess.Popen(
-            ["ollama", "serve"],
-            env={**os.environ, **OLLAMA_SERVER_ENV, "OLLAMA_HOST": "127.0.0.1:11434"},
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        log_path = os.environ.get("OLLAMA_LOG_PATH", os.path.join(tempfile.gettempdir(), "ollama.log"))
+        with open(log_path, "a", encoding="utf-8") as server_log:
+            subprocess.Popen(
+                ["ollama", "serve"],
+                env={**os.environ, **OLLAMA_SERVER_ENV, "OLLAMA_HOST": "127.0.0.1:11434"},
+                stdout=server_log,
+                stderr=subprocess.STDOUT,
+            )
+        print(f"Ollama server log: {log_path}")
         deadline = time.time() + OLLAMA_SERVE_TIMEOUT_SECONDS
         while not _ollama_up(base_url):
             if time.time() > deadline:
                 raise RuntimeError(f"Ollama did not start within {OLLAMA_SERVE_TIMEOUT_SECONDS} seconds")
             time.sleep(1)
-    print(f"[Preflight] Ollama server status: UP ({base_url})")
+    with urllib.request.urlopen(base_url.rstrip("/") + "/api/version", timeout=3) as response:
+        version = json.load(response).get("version", "unknown")
+    print(f"[Preflight] Ollama server status: UP (version {version}; {base_url})")
     print(
         "[Preflight] Ollama server settings: "
         f"context={OLLAMA_SERVER_ENV['OLLAMA_CONTEXT_LENGTH']}, "
-        f"kv_cache={OLLAMA_SERVER_ENV['OLLAMA_KV_CACHE_TYPE']}, "
+        "kv_cache=default, "
         f"parallel={OLLAMA_SERVER_ENV['OLLAMA_NUM_PARALLEL']}, "
         f"max_loaded={OLLAMA_SERVER_ENV['OLLAMA_MAX_LOADED_MODELS']}"
     )

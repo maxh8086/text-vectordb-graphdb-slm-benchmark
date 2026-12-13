@@ -7,6 +7,10 @@ from html import escape
 from graphdb_pipeline import config
 
 
+def _format_optional(value: Any, format_spec: str) -> str:
+    return "not available" if value is None else format(value, format_spec)
+
+
 def _render_order_evaluation(result: dict[str, Any]) -> str:
     """Render a theme-aware score dashboard with per-split results and row-level failures."""
     summary = result["summary"]
@@ -14,7 +18,8 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
     failed = "var(--vscode-testing-iconFailed,#b42318)"
 
     rows = result["rows"]
-    technical_errors = sum(row["status"] != "ok" for row in rows)
+    review_rows = sum(row["status"] == "needs_review" for row in rows)
+    technical_errors = sum(row["status"] not in {"ok", "needs_review"} for row in rows)
     wrong_answers = sum(row["status"] == "ok" and not row["row_correct"] for row in rows)
 
     def percentage(value):
@@ -56,10 +61,11 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
     recall_color = passed if summary["retention_target_met"] else failed
     quote = "not available" if summary["quote_validity_pct"] is None else f"{summary['quote_validity_pct']:.1f}% ({summary['valid_citations']}/{summary['total_citations']})"
     latency = "not available" if summary["mean_latency_seconds"] is None else f"{summary['mean_latency_seconds']:.1f}s"
+    response_time = f"{float(summary.get('total_model_response_seconds', 0) or 0):.1f}s"
     fully_right = round(summary["rows"] * (summary["row_accuracy_pct"] or 0) / 100)
     spotted = round(summary["new_order_rows"] * (summary["real_order_retention_pct"] or 0) / 100)
     if summary["benchmark_complete"]:
-        plain_words = (f"Out of {summary['rows']} filings checked, {fully_right} were fully correct ({summary['row_accuracy_pct']:.1f}%). The goal is at least 95%, so this goal is {'met' if summary['row_target_met'] else 'NOT met'}. Of the {summary['new_order_rows']} filings that really announced a new order, the method spotted {spotted}. The 98% goal is {'met' if summary['retention_target_met'] else 'NOT met'}. {technical_errors} failed because of technical errors; {wrong_answers} had usable but wrong answers.")
+        plain_words = (f"Out of {summary['rows']} filings checked, {fully_right} were fully correct ({summary['row_accuracy_pct']:.1f}%). The goal is at least 95%, so this goal is {'met' if summary['row_target_met'] else 'NOT met'}. Of the {summary['new_order_rows']} filings that really announced a new order, the method spotted {spotted}. The 98% goal is {'met' if summary['retention_target_met'] else 'NOT met'}. {review_rows} need evidence review; {technical_errors} had model, extraction, or retrieval errors; {wrong_answers} had usable but wrong answers.")
     else:
         plain_words = (f"This is a partial test run: {len(summary['missing_manifest_predictions'])} filings were not processed. Unprocessed filings count as wrong, so the percentages must not be judged and no goals can be called met or missed. Of the {summary['new_order_rows']} filings that really announced a new order, the method spotted {spotted}.")
     glossary = ("<details><summary>Glossary</summary><ul><li><b>Filing:</b> a company announcement sent to the exchange.</li>"
@@ -76,17 +82,25 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         f"Full-run coverage: <b>{'complete' if summary['benchmark_complete'] else 'incomplete'}</b> "
         f"({summary['manifest_predictions']}/{summary['manifest_rows']} loaded PDFs predicted). "
         f"Prediction statuses: {escape(str(summary['prediction_status_counts']))}</p>"
+        f"<p>Ensemble inference: <b>{summary.get('model_call_count', 0)}</b> model calls; "
+        f"<b>{escape(response_time)}</b> total response time; "
+        f"<b>{summary.get('total_prompt_tokens', 0):,}</b> prompt tokens; "
+        f"<b>{summary.get('total_generated_tokens', 0):,}</b> generated tokens; "
+        f"<b>{summary.get('react_search_count', 0)}</b> targeted evidence searches; "
+        f"<b>{summary.get('successful_model_call_count', 0)}</b> valid structured responses; "
+        f"<b>{summary.get('invalid_structured_response_count', 0)}</b> invalid structured responses.</p>"
         "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px'>"
         + metric("Combined row accuracy", summary["row_accuracy_pct"], ">=95%", row_color, "Share of filings with event and needed details all correct.")
         + metric("Real-order retention", summary["real_order_retention_pct"], ">=98%", recall_color, "Share of real orders the method spotted.")
         + metric("Event accuracy", summary["event_accuracy_pct"], "reported", "var(--vscode-editor-foreground,#24292f)", "How often it identified the right kind of event.")
+        + metric("New-order event F1", summary.get("event_f1_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Balances new-order precision and recall.")
         + metric("Value accuracy on new orders", summary["new_order_value_accuracy_pct"], "within 0.5%", "var(--vscode-editor-foreground,#24292f)", "How often the amount was close enough.")
         + metric("Months accuracy on new orders", summary["new_order_months_accuracy_pct"], "within 0.51", "var(--vscode-editor-foreground,#24292f)", "How often the execution time was close enough.")
         + "</div><h3>Results by split</h3><table style='border-collapse:collapse;width:100%'><thead><tr>"
         "<th>Split</th><th>Rows</th><th>Event accuracy</th><th>Combined row accuracy</th><th>Order retention</th>"
         f"</tr></thead><tbody>{split_rows}</tbody></table>"
         f"<p>Exact-quote validity: <b>{escape(quote)}</b> (grounding diagnostic, not semantic accuracy). "
-        f"Mean model-call latency: <b>{escape(latency)}</b>. Extraction/model/retrieval errors count as misses "
+        f"Mean per-filing model response: <b>{escape(latency)}</b>. Extraction/model/retrieval errors count as misses "
         "when their gold row is scored; excluded malformed PDFs remain separate.</p>"
         "<p>A row passes only if its event is correct and, for gold new_order rows, both numeric fields meet "
         "tolerance. Null matches null. Quote validity is not task accuracy or retrieval recall.</p>"
@@ -135,6 +149,31 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             f"Stage note: {escape(str(warning))}</p>"
             if warning else ""
         )
+        telemetry = row.get("telemetry", {})
+        model_usage = (
+            f"<p>Model response: {float(telemetry.get('latency_seconds', 0) or 0):.1f}s across "
+            f"{int(telemetry.get('model_call_attempts', telemetry.get('attempts', 1)) or 1)} attempts, "
+            f"{int(telemetry.get('model_response_count', 0) or 0)} responses, "
+            f"{int(telemetry.get('successful_model_call_count', 0) or 0)} valid structured; "
+            f"{int(telemetry.get('invalid_structured_response_count', 0) or 0)} invalid; "
+            f"prompt tokens: {int(telemetry.get('prompt_eval_count', 0) or 0):,}; "
+            f"generated tokens: {int(telemetry.get('eval_count', 0) or 0):,}; "
+            f"prompt/generation throughput: {_format_optional(telemetry.get('prompt_tokens_per_second'), ',.1f')} / "
+            f"{_format_optional(telemetry.get('generated_tokens_per_second'), ',.1f')} tok/s; "
+            f"Ollama load/prompt/generation: {_format_optional(telemetry.get('model_load_seconds'), '.2f')} / "
+            f"{_format_optional(telemetry.get('model_prompt_eval_seconds'), '.2f')} / "
+            f"{_format_optional(telemetry.get('model_eval_seconds'), '.2f')} s; "
+            f"evidence: {int(telemetry.get('initial_evidence_nodes', 0) or 0)} nodes / "
+            f"{int(telemetry.get('initial_evidence_chars', 0) or 0):,} chars; "
+            f"valid/invalid citations: {int(telemetry.get('citations_valid', 0) or 0)} / "
+            f"{int(telemetry.get('citations_invalid', 0) or 0)}; "
+            f"targeted searches: {int(telemetry.get('react_searches', 0) or 0)} "
+            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passages).</p>"
+        )
+        ensemble_note = (
+            f"<p>Ensemble fields needing review: {escape(', '.join(row.get('conflicting_fields', [])))}</p>"
+            if row.get("review_needed") and row.get("conflicting_fields") else ""
+        )
         cards.append(
             "<details style='margin:8px 0;padding:10px;border:1px solid var(--vscode-panel-border,#d0d7de);"
             "border-radius:8px;background:var(--vscode-editorWidget-background,#fff)'>"
@@ -143,6 +182,7 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             f"{escape(str(row.get('event')))} | {_amount_trace_label(row)} | "
             f"{escape(str(row.get('execution_months')))} months</summary>"
             f"<p>{escape(str(row.get('decision_note', row.get('error',''))))}</p>{warning_html}"
+            f"{ensemble_note}{model_usage}"
             f"<p>{escape(_reported_extra_fields(row))}</p>"
             f"<ol>{citations}</ol></details>"
         )
@@ -188,34 +228,81 @@ def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
     """Render collapsible vector decisions with their exact-quote citations."""
     cards = []
     for row in rows:
+        telemetry = row.get("telemetry", {})
         citations = "".join(
-            f"<li>{'PASS' if item.get('valid') else 'FAIL'} p.{escape(str(item.get('page', '?')))}: "
+            f"<li>{'PASS' if item.get('valid') else 'FAIL'} {escape(item.get('field', ''))}, "
+            f"p.{escape(str(item.get('page', '?')))}: "
             f"<q>{escape(item.get('verbatim_quote', ''))}</q></li>"
             for item in row.get("citations", [])
         ) or "<li>No citations returned.</li>"
         detail = escape(str(row.get("decision_note", row.get("error", ""))))
+        usage = (
+            f"<p>Model response: {float(telemetry.get('latency_seconds', 0) or 0):.1f}s across "
+            f"{int(telemetry.get('model_call_attempts', telemetry.get('attempts', 1)) or 1)} attempts, "
+            f"{int(telemetry.get('model_response_count', 0) or 0)} responses, "
+            f"{int(telemetry.get('successful_model_call_count', 0) or 0)} valid structured; "
+            f"{int(telemetry.get('invalid_structured_response_count', 0) or 0)} invalid; "
+            f"prompt tokens: {int(telemetry.get('prompt_eval_count', 0) or 0):,}; "
+            f"generated tokens: {int(telemetry.get('eval_count', 0) or 0):,}; "
+            f"prompt/generation throughput: {_format_optional(telemetry.get('prompt_tokens_per_second'), ',.1f')} / "
+            f"{_format_optional(telemetry.get('generated_tokens_per_second'), ',.1f')} tok/s; "
+            f"Ollama load/prompt/generation: {_format_optional(telemetry.get('model_load_seconds'), '.2f')} / "
+            f"{_format_optional(telemetry.get('model_prompt_eval_seconds'), '.2f')} / "
+            f"{_format_optional(telemetry.get('model_eval_seconds'), '.2f')} s; "
+            f"evidence: {int(telemetry.get('initial_evidence_nodes', 0) or 0)} nodes / "
+            f"{int(telemetry.get('initial_evidence_chars', 0) or 0):,} chars; "
+            f"valid/invalid citations: {int(telemetry.get('citations_valid', 0) or 0)} / "
+            f"{int(telemetry.get('citations_invalid', 0) or 0)}; "
+            f"targeted searches: {int(telemetry.get('react_searches', 0) or 0)} "
+            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passages).</p>"
+        )
+        conflicts = (
+            f"<p>Ensemble fields needing review: {escape(', '.join(row.get('conflicting_fields', [])))}</p>"
+            if row.get("review_needed") and row.get("conflicting_fields") else ""
+        )
         cards.append(
             "<details style='margin:8px 0;padding:10px;border:1px solid var(--vscode-panel-border,#d0d7de)'>"
             f"<summary>{escape(row.get('symbol', '?'))} ({escape(row.get('seq_id', '?'))}) - "
             f"{escape(row.get('status', 'unknown'))} | {escape(str(row.get('event')))} | "
             f"{_amount_trace_label(row)} | {escape(str(row.get('execution_months')))} months</summary>"
-            f"<p>{detail}</p><p>{escape(_reported_extra_fields(row))}</p><ol>{citations}</ol></details>"
+            f"<p>{detail}</p>{conflicts}{usage}<p>{escape(_reported_extra_fields(row))}</p><ol>{citations}</ol></details>"
         )
     return "<section style='color:var(--vscode-editor-foreground,#24292f)'>" + "".join(cards) + "</section>"
 
 
 
 def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]]) -> str:
-    """Render the same gold-key metrics side by side for plain text, vector, and graph methods."""
+    """Render quality first, with model and retrieval performance as supporting context."""
     columns = [
         ("Rows scored", "rows", "count", "How many filings were checked."),
-        ("Event accuracy", "event_accuracy_pct", "percent", "How often the event type was right."),
         ("Combined row accuracy", "row_accuracy_pct", "percent", "How often the event and needed details were all right."),
+        ("New-order precision", "event_precision_pct", "percent", "Share of predicted new orders that were real orders."),
+        ("New-order recall", "event_recall_pct", "percent", "Share of real new orders that were found."),
+        ("New-order F1", "event_f1_pct", "percent", "Harmonic mean of new-order precision and recall."),
         ("Real-order retention", "real_order_retention_pct", "percent", "How many real new orders were spotted."),
         ("New-order value accuracy", "new_order_value_accuracy_pct", "percent", "How often the amount was close enough."),
         ("Execution-month accuracy", "new_order_months_accuracy_pct", "percent", "How often the timeline was close enough."),
         ("Exact-quote validity", "quote_validity_pct", "percent", "Whether cited words appear in the filing."),
+        ("Cited-field coverage", "citation_field_coverage_pct", "percent", "Average share of cited fields with a valid source quote."),
+        ("Needs review", "needs_review_pct", "percent", "Share of predictions that need a human evidence check."),
         ("Mean model latency", "mean_latency_seconds", "seconds", "Average time for a model response."),
+        ("Prompt tokens / second", "prompt_tokens_per_second", "rate", "Ollama prompt-processing throughput."),
+        ("Generated tokens / second", "generated_tokens_per_second", "rate", "Ollama generation throughput."),
+        ("Model calls attempted", "attempted_model_call_count", "count", "Includes failed calls; compare with successful responses."),
+        ("Invalid structured responses", "invalid_structured_response_count", "count", "Model returned content that did not pass JSON/schema validation."),
+        ("Model calls successful", "successful_model_call_count", "count", "Structured model responses returned."),
+        ("Targeted evidence searches", "react_search_count", "count", "ReAct evidence searches used after disagreement or invalid citations."),
+        ("Retrieval time total", "total_retrieval_seconds", "seconds", "Initial PDF extraction or method-specific retrieval time."),
+        ("React retrieval time", "total_react_retrieval_seconds", "seconds", "Time spent retrieving targeted follow-up evidence."),
+        ("Evidence chars sent", "total_initial_evidence_chars", "count", "Initial evidence volume before targeted follow-up."),
+        ("Baseline processing time", "method_wall_clock_seconds", "seconds", "Wall time for this baseline, excluding initial/final resource sampling."),
+        ("Resource monitoring overhead", "resource_monitor_overhead_seconds", "seconds", "Time spent starting/stopping resource sampling; excluded from baseline processing time."),
+        ("Peak process RAM", "process_peak_rss_mib", "mib", "Highest sampled memory use of the benchmark Python process."),
+        ("Peak Ollama RAM", "ollama_process_peak_rss_mib", "mib", "Highest sampled combined RSS of processes whose name contains Ollama."),
+        ("Avg Ollama CPU", "ollama_process_avg_cpu_pct", "percent", "Mean CPU utilization reported for sampled Ollama processes."),
+        ("Peak GPU memory", "gpu_peak_memory_used_mib", "mib", "Highest sampled system-wide GPU memory use on one device."),
+        ("Average GPU utilization", "gpu_avg_utilization_pct", "percent", "Mean sampled utilization; it may include other GPU processes."),
+        ("GPU resource samples", "gpu_resource_sample_count", "count", "Number of GPU measurements; zero means unavailable, not zero utilization."),
         ("Benchmark complete", "benchmark_complete", "boolean", "Whether every expected filing was processed."),
     ]
     names = [name for name, _, _ in results]
@@ -231,6 +318,10 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
                 shown = f"{value:.1f}%"
             elif kind == "seconds":
                 shown = f"{value:.2f} s"
+            elif kind == "rate":
+                shown = f"{value:,.1f} tok/s"
+            elif kind == "mib":
+                shown = f"{value:,.0f} MiB"
             elif kind == "boolean":
                 shown = "yes" if value else "no"
             else:
@@ -238,32 +329,14 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
             cells_html.append(f"<td>{escape(shown)}</td>")
         body.append(f"<tr><th>{escape(label)}</th>{''.join(cells_html)}<td>{escape(meaning)}</td></tr>")
 
-    def leaders(key: str, lower_is_better: bool = False) -> list[str] | None:
-        """Return the method name(s) with the best value for one metric, or None if any is missing."""
-        values = {name: summaries[name].get(key) for name in names}
-        if any(v is None for v in values.values()):
-            return None
-        best = min(values.values()) if lower_is_better else max(values.values())
-        return [name for name, v in values.items() if v == best]
-
-    def sentence(found: list[str] | None, topic: str, tie: str) -> str:
-        """Phrase one comparison line, handling missing data and ties."""
-        if found is None:
-            return f"There is not enough data to compare {topic}."
-        return tie if len(found) == len(names) else f"{' and '.join(found)} {topic}."
-
     if not all(summaries[name].get("benchmark_complete") for name in names):
-        verdict = "No winner can be declared because at least one test run is incomplete; unprocessed filings count as wrong, so the scores cannot be judged."
+        verdict = "Diagnostic only: at least one run is incomplete. Do not rank solution quality until all methods have been evaluated on the same gold-labelled filings."
     else:
-        verdict = " ".join((
-            sentence(leaders("row_accuracy_pct"), "got the most filings fully right", "All methods tied on fully correct filings."),
-            sentence(leaders("real_order_retention_pct"), "spotted the most real orders", "All methods spotted the same share of real orders."),
-            sentence(leaders("mean_latency_seconds", True), "was fastest", "All methods were equally fast."),
-            " ".join(
-                f"{name} {'meets' if s.get('row_accuracy_pct') is not None and s['row_accuracy_pct'] >= 95 and s.get('real_order_retention_pct') is not None and s['real_order_retention_pct'] >= 98 else 'does not meet'} both goals."
-                for name, s in summaries.items()
-            ),
-        ))
+        verdict = (
+            "Compare quality measures first: combined correctness, new-order precision/recall, "
+            "field extraction, and evidence support. Read response time, token rate, and system resources "
+            "as trade-offs; execution speed alone does not determine the preferred solution."
+        )
     headers = "".join(f"<th>{escape(label)}</th>" for _, label, _ in results)
     return (
         "<section style='font-family:Segoe UI,Arial,sans-serif;color:var(--vscode-editor-foreground,#24292f);"
@@ -271,6 +344,7 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
         "<h2>Plain text vs Vector DB vs Graph DB: evaluation results</h2>"
         "<p>Same PDFs, gold key, local decision model, prompt, and response schema; only how evidence reaches the model differs "
         "(whole text vs vector retrieval vs graph retrieval). Plain text uses a larger context window by design. "
+        "Quality is the primary comparison; latency, token throughput, retrieval effort, and hardware use are supporting trade-offs. "
         "Targets: combined row accuracy &gt;=95%; real-order retention &gt;=98%.</p>"
         f"<p><b>In plain words:</b> {escape(verdict)}</p>"
         f"<table style='border-collapse:collapse;width:100%'><thead><tr><th>Metric</th>{headers}"
@@ -372,9 +446,9 @@ def _render_cost_comparison(results: list[tuple[str, str, dict[str, Any]]], pred
     return (
         "<section style='font-family:Segoe UI,Arial,sans-serif;color:var(--vscode-editor-foreground,#24292f);"
         "background:var(--vscode-editor-background,#fff)'>"
-        "<h2>Cost comparison: tokens and time per method</h2>"
-        "<p>The question: does adding retrieval save compute compared with giving the model the whole document, "
-        f"without losing accuracy? \"Holds accuracy\" means within {config.EFFICIENCY_ACCURACY_TOLERANCE_PP:.0f} percentage points "
+        "<h2>Runtime and resource profile</h2>"
+        "<p>These are operational trade-offs, not a speed ranking. Interpret token and time savings only alongside "
+        f"quality; \"holds accuracy\" in this diagnostic means within {config.EFFICIENCY_ACCURACY_TOLERANCE_PP:.0f} percentage points "
         "of plain text's combined row accuracy.</p>"
         f"<p><b>In plain words:</b> {escape(verdict)}</p>"
         f"<table style='border-collapse:collapse;width:100%'><thead><tr><th>Cost</th>{headers}"

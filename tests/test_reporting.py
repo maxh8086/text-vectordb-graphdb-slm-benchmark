@@ -1,0 +1,114 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from graphdb_pipeline.reporting import write_benchmark_html_report
+
+
+class BenchmarkHtmlReportTests(unittest.TestCase):
+    def test_writes_standalone_quality_first_report_with_safe_filenames_and_escaped_content(self):
+        report = {
+            "run_id": "run-123",
+            "saved_at_utc": "2026-12-13T20:28:31+00:00",
+            "environment": {
+                "platform": "Windows",
+                "python_version": "3.13",
+                "processor": "Test CPU",
+                "logical_cpu_count": 8,
+                "git_revision": "abc123",
+                "ollama_cli_version": "ollama version 1.0",
+            },
+            "configuration": {
+                "inference_backend": "ollama",
+                "model": "test-model",
+                "embedding_backend": "transformers",
+                "embedding_model": "test-embedder",
+                "context_tokens": 8192,
+                "batch_size": 1,
+                "max_filings": 2,
+            },
+            "gold_key_available": True,
+            "field_evaluation": {
+                "Text (plain)": {
+                    "currency": {"accuracy_pct": 100.0, "correct": 1, "labelled": 1},
+                },
+            },
+            "methods": {
+                "plain_text": {
+                    "runtime": {"processing_seconds": 4.0, "resources": {"sample_count": 2}},
+                    "evaluation": {"summary": {
+                        "row_accuracy_pct": 100.0,
+                        "event_f1_pct": 100.0,
+                        "mean_latency_seconds": 1.0,
+                        "total_prompt_tokens": 500,
+                    }},
+                    "predictions": [{
+                        "symbol": "<script>alert(1)</script>",
+                        "seq_id": "1",
+                        "status": "ok",
+                        "event": "new_order",
+                        "role": "receives_work",
+                        "stage": "contract_signed",
+                        "order_amount": 2,
+                        "amount_qualifier": "approximate",
+                        "amount_unit": "million",
+                        "currency_code": "USD",
+                        "duration_value": 90,
+                        "duration_unit": "days",
+                        "citations": [{
+                            "field": "order_amount",
+                            "source_node_id": "page-1",
+                            "page": 1,
+                            "valid": True,
+                            "verbatim_quote": "USD 2 million",
+                        }],
+                        "telemetry": {
+                            "model_response_records": [{
+                                "call_kind": "initial_extraction",
+                                "done_reason": "stop",
+                                "latency_seconds": 1,
+                                "prompt_eval_count": 400,
+                                "eval_count": 20,
+                                "model_load_seconds": 0.1,
+                                "model_prompt_eval_seconds": 0.2,
+                                "model_eval_seconds": 0.3,
+                                "structured_response_valid": True,
+                            }],
+                        },
+                    }],
+                },
+                "vector": {"evaluation": {"summary": {}}, "predictions": []},
+                "graph": {"evaluation": {"summary": {}}, "predictions": []},
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = write_benchmark_html_report(
+                Path(temporary_directory), report, notebook_version="v5-local",
+            )
+            content = path.read_text(encoding="utf-8")
+
+        self.assertIn("Text_Vector_Graph_Comparison_v5-local_20261213_202831_run-123.html", path.name)
+        self.assertIn("Text, Vector and Graph Comparison", content)
+        self.assertIn("response quality and source evidence are primary", content)
+        self.assertIn("initial_extraction", content)
+        self.assertIn("USD 2 million", content)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", content)
+        self.assertNotIn("<script>alert(1)</script>", content)
+        self.assertNotIn("https://", content)
+
+    def test_rejects_missing_or_invalid_timestamp_and_unsafe_version(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaisesRegex(ValueError, "saved_at_utc"):
+                write_benchmark_html_report(
+                    Path(temporary_directory), {"run_id": "run-1"}, "v5-local",
+                )
+            with self.assertRaisesRegex(ValueError, "notebook_version"):
+                write_benchmark_html_report(
+                    Path(temporary_directory),
+                    {"run_id": "run-1", "saved_at_utc": "2026-12-13T20:00:00+00:00"},
+                    "../v5",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

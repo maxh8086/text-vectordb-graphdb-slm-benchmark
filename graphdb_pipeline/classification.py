@@ -1,5 +1,6 @@
 """Order classification with configurable Transformers inference, evidence quote checks and INR/month normalisation."""
 
+from collections.abc import Callable
 from typing import Any
 import bisect
 import re
@@ -212,14 +213,148 @@ def _invalid_citations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
     return [row for row in prediction["citations"] if not row["valid"]]
 
 
+def _model_response_telemetry(
+    model: str, payload: dict[str, Any], elapsed_seconds: float
+) -> dict[str, Any]:
+    """Capture backend usage immediately, including responses rejected during validation."""
+    return {
+        "model": model,
+        "done_reason": payload.get("done_reason"),
+        "response_received": True,
+        "structured_response_valid": False,
+        "latency_seconds": elapsed_seconds,
+        "prompt_eval_count": payload.get("prompt_eval_count", 0) or 0,
+        "eval_count": payload.get("eval_count", 0) or 0,
+        "model_total_seconds": (
+            payload["total_duration"] / 1e9 if payload.get("total_duration") is not None else None
+        ),
+        "model_load_seconds": (
+            payload["load_duration"] / 1e9 if payload.get("load_duration") is not None else None
+        ),
+        "model_prompt_eval_seconds": (
+            payload["prompt_eval_duration"] / 1e9
+            if payload.get("prompt_eval_duration") is not None else None
+        ),
+        "model_eval_seconds": (
+            payload["eval_duration"] / 1e9 if payload.get("eval_duration") is not None else None
+        ),
+    }
+
+
+def aggregate_model_response_telemetry(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate response usage while keeping unavailable backend timings as null."""
+    telemetry: dict[str, Any] = {}
+    for key in (
+        "latency_seconds", "prompt_eval_count", "eval_count", "model_total_seconds",
+        "model_load_seconds", "model_prompt_eval_seconds", "model_eval_seconds",
+    ):
+        values = [float(record[key]) for record in records if record.get(key) is not None]
+        telemetry[key] = sum(values) if values else (0 if key in {"prompt_eval_count", "eval_count"} else None)
+    prompt_seconds = telemetry["model_prompt_eval_seconds"]
+    generation_seconds = telemetry["model_eval_seconds"]
+    telemetry.update({
+        "model_response_count": len(records),
+        "successful_model_call_count": sum(bool(record.get("structured_response_valid")) for record in records),
+        "invalid_structured_response_count": sum(
+            not bool(record.get("structured_response_valid")) for record in records
+        ),
+        "model_response_records": records,
+        "prompt_tokens_per_second": (
+            telemetry["prompt_eval_count"] / prompt_seconds if prompt_seconds and prompt_seconds > 0 else None
+        ),
+        "generated_tokens_per_second": (
+            telemetry["eval_count"] / generation_seconds
+            if generation_seconds and generation_seconds > 0 else None
+        ),
+    })
+    return telemetry
+
+
+def _generate_structured_response(
+    system_prompt: str,
+    user_prompt: str,
+    response_schema: dict[str, Any],
+    model: str,
+    base_url: str,
+    num_ctx: int,
+) -> tuple[str, dict[str, Any], str]:
+    """Call the configured backend for any JSON task and return its text and telemetry."""
+    if config.INFERENCE_BACKEND == "transformers":
+        from graphdb_pipeline.inference import generate_json
+
+        generated = generate_json(system_prompt, user_prompt, response_schema)
+        payload = {
+            **generated,
+            "total_duration": int(generated["latency_seconds"] * 1e9),
+            "load_duration": 0,
+            "prompt_eval_duration": 0,
+            "eval_duration": int(generated["latency_seconds"] * 1e9),
+        }
+        return generated["content"], payload, generated["model"]
+
+    if config.INFERENCE_BACKEND == "llama.cpp":
+        from graphdb_pipeline.llama_cpp_client import chat_json
+
+        content, payload = chat_json(base_url, model, system_prompt, user_prompt, response_schema)
+        return content, payload, model
+
+    is_custom_hf_gemma4 = (
+        (model.startswith("hf.co/") and "gemma-4" in model.lower())
+        or model.split(":", 1)[0] == "gemma4-e4b-draft"
+    )
+    effective_num_ctx = min(num_ctx, 32768) if is_custom_hf_gemma4 else num_ctx
+    schema_hint = (
+        "Return only one valid JSON object matching this schema, with no markdown or extra keys:\n"
+        + json.dumps(response_schema, separators=(",", ":"))
+    )
+    chat_payload = {
+        "model": model,
+        "stream": False,
+        "keep_alive": OLLAMA_KEEP_ALIVE,
+        "format": "json" if is_custom_hf_gemma4 else response_schema,
+        "options": {"temperature": 0, "num_ctx": effective_num_ctx, "num_predict": 1200},
+        "messages": [
+            {
+                "role": "system",
+                "content": f"{system_prompt}\n\n{schema_hint}" if is_custom_hf_gemma4 else system_prompt,
+            },
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    if _is_hf_qwen35(model) or not model.startswith("hf.co/"):
+        chat_payload["think"] = False
+    try:
+        response = requests.post(
+            f"{base_url.rstrip('/')}/api/chat",
+            json=chat_payload,
+            timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as exc:
+        log_tail = _tail_ollama_log()
+        raise RuntimeError(
+            f"Ollama /api/chat request failed: {exc}\n--- Ollama log tail ---\n{log_tail}"
+        ) from exc
+    if not response.ok:
+        details = response.text.strip()
+        log_tail = _tail_ollama_log()
+        raise RuntimeError(
+            f"Ollama /api/chat failed with HTTP {response.status_code}: {details[-4000:]}\n"
+            f"--- Ollama log tail ---\n{log_tail}"
+        )
+    payload = response.json()
+    return payload.get("message", {}).get("content", ""), payload, model
+
+
 
 def _classify_once(
     document: dict[str, str],
     evidence: list[dict[str, Any]],
     model: str = config.OLLAMA_MODEL,
     base_url: str = config.OLLAMA_BASE_URL,
-    num_ctx: int = 65536,
+    num_ctx: int = 32768,
     retry_note: str | None = None,
+    prompt_mode: str = "extract",
+    telemetry_records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run one model attempt for an order decision and verify its field-level quotes."""
     if model is None:
@@ -330,69 +465,34 @@ def _classify_once(
         "currency, unit_price, order_quantity, capacity, contract_period, or decision_note. Each citation quote must exactly match its node."
         + (f"\n\n{retry_note}" if retry_note else "")
     )
-    started = time.perf_counter()
-    if config.INFERENCE_BACKEND == "transformers":
-        from graphdb_pipeline.inference import generate_json
-
-        generated = generate_json(system_prompt, user_prompt, response_schema)
-        content = generated["content"]
-        payload = {
-            **generated,
-            "prompt_eval_count": generated["prompt_eval_count"],
-            "eval_count": generated["eval_count"],
-            "total_duration": int(generated["latency_seconds"] * 1e9),
-            "load_duration": 0,
-            "prompt_eval_duration": 0,
-            "eval_duration": int(generated["latency_seconds"] * 1e9),
-        }
-        model = generated["model"]
-    elif config.INFERENCE_BACKEND == "llama.cpp":
-        from graphdb_pipeline.llama_cpp_client import chat_json
-
-        content, payload = chat_json(base_url, model, system_prompt, user_prompt, response_schema)
-    else:
-        is_custom_hf_gemma4 = (model.startswith("hf.co/") and "gemma-4" in model.lower()) or model.split(":", 1)[0] == "gemma4-e4b-draft"
-        effective_num_ctx = min(num_ctx, 32768) if is_custom_hf_gemma4 else num_ctx
-        schema_hint = (
-            "Return only one valid JSON object matching this schema, with no markdown or extra keys:\n"
-            + json.dumps(response_schema, separators=(",", ":"))
+    if prompt_mode == "independent":
+        system_prompt += (
+            " You are the independent second extractor: derive every field afresh from the filing rather "
+            "than assuming another answer is correct. Give particular attention to who is buying versus "
+            "who receives work, the reported amount and qualifier, and execution time versus contract tenure."
         )
-        chat_payload = {
-            "model": model,
-            "stream": False,
-            "keep_alive": OLLAMA_KEEP_ALIVE,
-            "format": "json" if is_custom_hf_gemma4 else response_schema,
-            "options": {"temperature": 0, "num_ctx": effective_num_ctx, "num_predict": 1200},
-            "messages": [
-                {
-                    "role": "system",
-                    "content": f"{system_prompt}\n\n{schema_hint}" if is_custom_hf_gemma4 else system_prompt,
-                },
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        if _is_hf_qwen35(model) or not model.startswith("hf.co/"):
-            chat_payload["think"] = False
-        try:
-            response = requests.post(
-                f"{base_url.rstrip('/')}/api/chat",
-                json=chat_payload,
-                timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as exc:
-            log_tail = _tail_ollama_log()
-            raise RuntimeError(
-                f"Ollama /api/chat request failed: {exc}\n--- Ollama log tail ---\n{log_tail}"
-            ) from exc
-        if not response.ok:
-            details = response.text.strip()
-            log_tail = _tail_ollama_log()
-            raise RuntimeError(
-                f"Ollama /api/chat failed with HTTP {response.status_code}: {details[-4000:]}\n"
-                f"--- Ollama log tail ---\n{log_tail}"
-            )
-        payload = response.json()
-        content = payload.get("message", {}).get("content", "")
+    elif prompt_mode == "adjudicate":
+        system_prompt += (
+            " You are the final evidence adjudicator. Re-check each disputed field against the supplied "
+            "filing passages and candidate answers. Accept neither candidate without direct support; "
+            "prefer an exact source quote, preserve reported units and qualifiers, and leave unsupported "
+            "fields null."
+        )
+    started = time.perf_counter()
+    content, payload, model = _generate_structured_response(
+        system_prompt, user_prompt, response_schema, model, base_url, num_ctx
+    )
+    response_record = _model_response_telemetry(model, payload, time.perf_counter() - started)
+    response_record["call_kind"] = {
+        "extract": "initial_extraction",
+        "independent": "independent_verification",
+        "adjudicate": "react_adjudication",
+    }.get(prompt_mode, prompt_mode)
+    response_record["evidence_nodes"] = len(evidence)
+    response_record["evidence_chars"] = len(context)
+    response_record["prompt_chars"] = len(system_prompt) + len(user_prompt)
+    if telemetry_records is not None:
+        telemetry_records.append(response_record)
     response_details = (
         f"model={model}, done_reason={payload.get('done_reason', 'unknown')}, "
         f"prompt_tokens={payload.get('prompt_eval_count', 'unknown')}, "
@@ -481,10 +581,8 @@ def _classify_once(
     valid_fields = {_CITATION_ALIASES.get(row["field"], row["field"]) for row in citations if row["valid"]}
     # Only the event needs a valid quote. Numbers and durations are checked for presence in the text instead.
     uncited_claims = [] if "event" in valid_fields else ["event"]
-    retention_event = result["event"]
     status = "ok"
     if "event" not in valid_fields:
-        result["event"] = None
         status = "needs_review"
 
     evidence_texts = [row["text"] for row in evidence]
@@ -517,6 +615,7 @@ def _classify_once(
     elif result["event"] != "new_order" and result["stage"] != "not_applicable":
         stage_warning = "non-order event has an award-stage label"
 
+    response_record["structured_response_valid"] = True
     return {
         "filing_id": document["filing_id"],
         "split": document["split"],
@@ -524,7 +623,7 @@ def _classify_once(
         "symbol": document["symbol"],
         "status": status,
         "event": result["event"],
-        "retention_event": retention_event,
+        "retention_event": result["event"],
         "uncited_claims": uncited_claims,
         "role": result["role"],
         "stage": result["stage"],
@@ -555,14 +654,226 @@ def _classify_once(
             "prompt_eval_count": payload.get("prompt_eval_count", 0),
             "eval_count": payload.get("eval_count", 0),
             "evidence_nodes": len(evidence),
+            "evidence_chars": len(context),
             "citations_valid": sum(row["valid"] for row in citations),
             "citations_invalid": sum(not row["valid"] for row in citations),
-            "model_total_seconds": payload.get("total_duration", 0) / 1e9,
-            "model_load_seconds": payload.get("load_duration", 0) / 1e9,
-            "model_prompt_eval_seconds": payload.get("prompt_eval_duration", 0) / 1e9,
-            "model_eval_seconds": payload.get("eval_duration", 0) / 1e9,
+            "model_total_seconds": (
+                payload["total_duration"] / 1e9 if payload.get("total_duration") is not None else None
+            ),
+            "model_load_seconds": (
+                payload["load_duration"] / 1e9 if payload.get("load_duration") is not None else None
+            ),
+            "model_prompt_eval_seconds": (
+                payload["prompt_eval_duration"] / 1e9
+                if payload.get("prompt_eval_duration") is not None else None
+            ),
+            "model_eval_seconds": (
+                payload["eval_duration"] / 1e9 if payload.get("eval_duration") is not None else None
+            ),
         },
     }
+
+
+_ENSEMBLE_FIELDS = (
+    "event", "role", "stage", "order_amount", "amount_qualifier", "amount_unit",
+    "currency_code", "duration_value", "duration_unit", "currency", "unit_price",
+    "order_quantity", "capacity", "contract_period",
+)
+
+_REACT_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "terms": {
+            "type": "array", "items": {"type": "string"}, "maxItems": 4,
+        },
+        "fields": {
+            "type": "array",
+            "items": {"type": "string", "enum": list(_ENSEMBLE_FIELDS)},
+            "maxItems": len(_ENSEMBLE_FIELDS),
+        },
+    },
+    "required": ["terms", "fields"],
+    "additionalProperties": False,
+}
+
+_REACT_FIELD_TERMS = {
+    "event": ["order received", "purchase order", "contract awarded"],
+    "role": ["placed by", "awarded to", "received from"],
+    "stage": ["letter of award", "letter of acceptance", "L1", "contract signed"],
+    "order_amount": ["order value", "contract value", "consideration"],
+    "amount_qualifier": ["approximately", "estimated", "exceeding", "up to"],
+    "amount_unit": ["crore", "lakh", "million", "billion"],
+    "currency_code": ["currency", "INR", "USD", "EUR"],
+    "duration_value": ["time period", "delivery period", "execution period"],
+    "duration_unit": ["days", "weeks", "months", "years"],
+    "currency": ["currency", "foreign currency"],
+    "unit_price": ["unit price", "per unit"],
+    "order_quantity": ["quantity", "units", "nos"],
+    "capacity": ["capacity", "MW", "MVA"],
+    "contract_period": ["contract period", "tenure", "operational period", "PPA period"],
+}
+
+
+def _candidate_value(candidate: dict[str, Any], field: str) -> Any:
+    if field == "event":
+        return candidate.get("raw_event", candidate.get("event"))
+    return candidate.get(field)
+
+
+def _field_conflicts(candidates: list[dict[str, Any]]) -> list[str]:
+    conflicts = []
+    for field in _ENSEMBLE_FIELDS:
+        values = []
+        for candidate in candidates:
+            value = _candidate_value(candidate, field)
+            normalized = " ".join(value.casefold().split()) if isinstance(value, str) else value
+            if normalized not in values:
+                values.append(normalized)
+        if len(values) > 1:
+            conflicts.append(field)
+    return conflicts
+
+
+def _candidate_quality(candidate: dict[str, Any]) -> tuple[int, int, int, int]:
+    citations = candidate.get("citations", [])
+    valid_event = int(any(row.get("field") == "event" and row.get("valid") for row in citations))
+    valid = sum(bool(row.get("valid")) for row in citations)
+    invalid = sum(not bool(row.get("valid")) for row in citations)
+    populated = sum(_candidate_value(candidate, field) is not None for field in _ENSEMBLE_FIELDS)
+    return valid_event, valid, -invalid, populated
+
+
+def _plan_react_search(
+    document: dict[str, str],
+    candidates: list[dict[str, Any]],
+    conflicts: list[str],
+    model: str,
+    base_url: str,
+    num_ctx: int,
+    telemetry_records: list[dict[str, Any]] | None = None,
+) -> tuple[list[str], list[str], dict[str, Any]]:
+    """Ask the model for bounded, filing-local search actions to resolve extraction conflicts."""
+    candidate_text = json.dumps([
+        {
+            field: _candidate_value(candidate, field)
+            for field in _ENSEMBLE_FIELDS
+        } | {"decision_note": candidate.get("decision_note", "")[:700]}
+        for candidate in candidates
+    ], ensure_ascii=False)
+    system_prompt = (
+        "Plan a targeted evidence search within one supplied company's filing. Return only JSON with "
+        "up to four short literal search phrases and the disputed fields they could resolve. Do not "
+        "answer the filing question, invent evidence, or request external information. Prefer phrases "
+        "likely to occur in an exchange disclosure, such as 'time period by which the order is to be "
+        "executed', 'placed purchase orders', 'contract period', or 'order value'. Do not reveal "
+        "chain-of-thought."
+    )
+    user_prompt = (
+        f"Company: {document['symbol']}; filing: {document['seq_id']}.\n"
+        f"Fields that differ between independent extractions: {', '.join(conflicts) or 'event citation'}.\n"
+        f"Candidate structured extractions: {candidate_text}\n"
+        "Return focused search phrases that could locate the exact source wording for these fields."
+    )
+    started = time.perf_counter()
+    content, payload, _ = _generate_structured_response(
+        system_prompt, user_prompt, _REACT_SEARCH_SCHEMA, model, base_url, num_ctx
+    )
+    response_record = _model_response_telemetry(model, payload, time.perf_counter() - started)
+    response_record["call_kind"] = "react_search_planner"
+    response_record["prompt_chars"] = len(system_prompt) + len(user_prompt)
+    if telemetry_records is not None:
+        telemetry_records.append(response_record)
+    details = (
+        f"model={model}, done_reason={payload.get('done_reason', 'unknown')}, "
+        f"prompt_tokens={payload.get('prompt_eval_count', 'unknown')}, "
+        f"generated_tokens={payload.get('eval_count', 'unknown')}"
+    )
+    try:
+        plan = json.loads(content)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"React search planner returned invalid JSON ({details}): {exc}") from exc
+    if (
+        not isinstance(plan, dict)
+        or set(plan) != {"terms", "fields"}
+        or not isinstance(plan["terms"], list)
+        or not isinstance(plan["fields"], list)
+        or len(plan["terms"]) > 4
+        or len(plan["fields"]) > len(_ENSEMBLE_FIELDS)
+        or any(not isinstance(term, str) or not term.strip() for term in plan["terms"])
+        or any(field not in _ENSEMBLE_FIELDS for field in plan["fields"])
+    ):
+        raise ValueError(f"React search planner returned an invalid plan: {plan!r}")
+    response_record["structured_response_valid"] = True
+    telemetry = {
+        "model": model,
+        "latency_seconds": time.perf_counter() - started,
+        "prompt_eval_count": payload.get("prompt_eval_count", 0),
+        "eval_count": payload.get("eval_count", 0),
+        "model_total_seconds": (
+            payload["total_duration"] / 1e9 if payload.get("total_duration") is not None else None
+        ),
+        "model_load_seconds": (
+            payload["load_duration"] / 1e9 if payload.get("load_duration") is not None else None
+        ),
+        "model_prompt_eval_seconds": (
+            payload["prompt_eval_duration"] / 1e9
+            if payload.get("prompt_eval_duration") is not None else None
+        ),
+        "model_eval_seconds": (
+            payload["eval_duration"] / 1e9 if payload.get("eval_duration") is not None else None
+        ),
+    }
+    return [term.strip() for term in plan["terms"]], plan["fields"], telemetry
+
+
+def _rank_evidence_for_react(
+    evidence: list[dict[str, Any]],
+    terms: list[str],
+    max_nodes: int = 12,
+    max_chars: int = 14000,
+) -> list[dict[str, Any]]:
+    """Select a bounded, same-filing evidence set for the verifier's targeted follow-up."""
+    if not evidence:
+        return []
+    normalized_terms = [term.casefold().strip() for term in terms if term.strip()]
+    ranked = sorted(
+        evidence,
+        key=lambda row: (
+            -sum(str(row.get("text", "")).casefold().count(term) for term in normalized_terms),
+            int(row.get("page") or 0),
+            str(row.get("node_id", "")),
+        ),
+    )
+    selected = []
+    used_chars = 0
+    for row in ranked:
+        text = str(row.get("text") or "")
+        if not text or len(text) > max_chars - used_chars:
+            continue
+        selected.append(row)
+        used_chars += len(text)
+        if len(selected) >= max_nodes:
+            break
+    return selected
+
+
+def _merge_evidence(
+    original: list[dict[str, Any]], additional: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    merged = []
+    seen = set()
+    used_chars = 0
+    for row in [*additional, *original]:
+        node_id = row.get("node_id")
+        text = str(row.get("text") or "")
+        if not node_id or node_id in seen or not text or len(text) > 18000 - used_chars:
+            continue
+        merged.append(row)
+        seen.add(node_id)
+        used_chars += len(text)
+        if len(merged) >= 32:
+            break
+    return merged
 
 
 
@@ -571,63 +882,178 @@ def classify_order_filing(
     evidence: list[dict[str, Any]],
     model: str = config.OLLAMA_MODEL,
     base_url: str = config.OLLAMA_BASE_URL,
-    num_ctx: int = 65536,
+    num_ctx: int | None = None,
+    evidence_retriever: Callable[[list[str]], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Classify once; if any quote fails the exact check, retry once with the failed quotes listed."""
+    """Ensemble two extractions and use one bounded evidence-search adjudication when they disagree."""
+    if num_ctx is None:
+        num_ctx = config.RETRIEVAL_NUM_CTX
     if model is None:
         model = config.OLLAMA_MODEL
     if base_url is None:
         base_url = config.OLLAMA_BASE_URL
-    first = _classify_once(document, evidence, model=model, base_url=base_url, num_ctx=num_ctx)
-    failed = _invalid_citations(first)
-    uncited = first["uncited_claims"]
-    if not failed and not uncited:
-        first["telemetry"].update(attempts=1, retry_used=False, first_attempt_invalid_citations=0, first_attempt_failed_quotes=[], first_attempt_uncited_fields=[])
-        return first
-
-    listed = "\n".join(
-        f'- field {row["field"]} in passage {row["source_node_id"]}: "{row["verbatim_quote"]}"'
-        for row in failed
-    )
-    retry_note = (
-        "Your previous answer had quotes that do not appear exactly in the passages they name:\n"
-        f"{listed}\n" if failed else ""
-    ) + (
-        f"Your previous answer gave these fields with no supporting quote: {', '.join(uncited)}.\n"
-        if uncited else ""
-    ) + (
-        "Answer again. Copy each quote character for character from the passage it names, or set "
-        "that field to null if no passage states it. Do not paraphrase or join sentences."
-    )
+    model_response_records: list[dict[str, Any]] = []
     try:
-        second = _classify_once(
-            document, evidence, model=model, base_url=base_url, num_ctx=num_ctx, retry_note=retry_note
+        first = _classify_once(
+            document, evidence, model=model, base_url=base_url, num_ctx=num_ctx,
+            telemetry_records=model_response_records,
         )
     except (ValueError, json.JSONDecodeError, requests.RequestException, RuntimeError) as exc:
-        # A failed retry keeps the first attempt's answer; its failures stay recorded in telemetry.
-        second = {**first, "telemetry": {**first["telemetry"], "latency_seconds": 0.0, "prompt_eval_count": 0, "eval_count": 0, "model_total_seconds": 0.0, "model_load_seconds": 0.0, "model_prompt_eval_seconds": 0.0, "model_eval_seconds": 0.0}, "uncited_claims": []}
-        retry_error = f"{type(exc).__name__}: {exc}"
-    else:
-        retry_error = None
-    best = second if len(_invalid_citations(second)) + len(second["uncited_claims"]) <= len(failed) + len(uncited) else first
+        setattr(exc, "model_response_records", model_response_records)
+        raise
+    candidates = [first]
+    attempted_calls = 1
+    planner_telemetry = None
+    search_terms: list[str] = []
+    react_error = None
+    ensemble_error = None
+    react_retrieval_seconds = 0.0
+    react_evidence_nodes = 0
+    react_evidence_chars = 0
+    react_added_nodes = 0
+    try:
+        attempted_calls += 1
+        second = _classify_once(
+            document, evidence, model=model, base_url=base_url, num_ctx=num_ctx,
+            prompt_mode="independent", telemetry_records=model_response_records,
+        )
+        candidates.append(second)
+    except (ValueError, json.JSONDecodeError, requests.RequestException, RuntimeError) as exc:
+        ensemble_error = f"{type(exc).__name__}: {exc}"
 
+    conflicts = _field_conflicts(candidates)
+    event_quote_missing = any(
+        not any(row.get("field") == "event" and row.get("valid") for row in candidate.get("citations", []))
+        for candidate in candidates
+    )
+    needs_react = bool(conflicts or event_quote_missing or any(_invalid_citations(row) for row in candidates))
+    react_count = 0
+    if needs_react:
+        try:
+            attempted_calls += 1
+            search_terms, planned_fields, planner_telemetry = _plan_react_search(
+                document, candidates, conflicts, model, base_url, num_ctx,
+                telemetry_records=model_response_records,
+            )
+            planned_fields = list(dict.fromkeys([
+                *conflicts, *planned_fields, *(["event"] if event_quote_missing else []),
+            ]))
+            for field in planned_fields:
+                search_terms.extend(_REACT_FIELD_TERMS[field])
+            search_terms = list(dict.fromkeys(term for term in search_terms if term.strip()))[:12]
+            retrieval_started = time.perf_counter()
+            try:
+                additional = (
+                    evidence_retriever(search_terms)
+                    if evidence_retriever else _rank_evidence_for_react(evidence, search_terms)
+                )
+            finally:
+                react_retrieval_seconds = time.perf_counter() - retrieval_started
+            react_count = 1
+            react_evidence_nodes = len(additional)
+            react_evidence_chars = sum(len(str(row.get("text") or "")) for row in additional)
+            react_added_nodes = len({
+                row.get("node_id") for row in additional
+                if row.get("node_id") and row.get("node_id") not in {item.get("node_id") for item in evidence}
+            })
+            react_evidence = _merge_evidence(evidence, additional)
+            if react_evidence:
+                candidate_summary = json.dumps([
+                    {
+                        field: _candidate_value(candidate, field)
+                        for field in _ENSEMBLE_FIELDS
+                    } | {"decision_note": candidate.get("decision_note", "")[:700]}
+                    for candidate in candidates
+                ], ensure_ascii=False)
+                retry_note = (
+                    "Independent candidate answers disagree. Re-check the exact source in the supplied "
+                    "passages before choosing: " + candidate_summary + ".\n"
+                    "Search the newly retrieved passages for the disputed facts. Keep order execution "
+                    "separate from contract tenure; preserve the printed amount, currency, unit, and "
+                    "qualifier. Cite exact source wording. If the evidence does not settle a field, "
+                    "leave it null rather than guessing."
+                )
+                attempted_calls += 1
+                final = _classify_once(
+                    document, react_evidence, model=model, base_url=base_url, num_ctx=num_ctx,
+                    retry_note=retry_note, prompt_mode="adjudicate",
+                    telemetry_records=model_response_records,
+                )
+                candidates.append(final)
+            else:
+                react_error = "Targeted evidence search returned no passages"
+        except (ValueError, json.JSONDecodeError, requests.RequestException, RuntimeError) as exc:
+            react_error = f"{type(exc).__name__}: {exc}"
+
+    best = max(candidates, key=_candidate_quality)
     telemetry = dict(best["telemetry"])
+    model_calls = [candidate["telemetry"] for candidate in candidates]
+    if planner_telemetry:
+        model_calls.append(planner_telemetry)
+    if model_response_records:
+        model_calls = model_response_records
     for key in (
         "latency_seconds", "prompt_eval_count", "eval_count", "model_total_seconds",
         "model_load_seconds", "model_prompt_eval_seconds", "model_eval_seconds",
     ):
-        telemetry[key] = first["telemetry"][key] + second["telemetry"][key]
+        available = [float(call[key]) for call in model_calls if call.get(key) is not None]
+        telemetry[key] = sum(available) if available else None
+    prompt_eval_seconds = telemetry.get("model_prompt_eval_seconds")
+    generation_seconds = telemetry.get("model_eval_seconds")
+    cited_fields = {row.get("field") for row in best["citations"] if row.get("field")}
+    valid_cited_fields = {
+        row.get("field") for row in best["citations"] if row.get("field") and row.get("valid")
+    }
     telemetry.update(
         citations_valid=sum(row["valid"] for row in best["citations"]),
         citations_invalid=len(_invalid_citations(best)),
-        attempts=2,
-        retry_used=True,
-        first_attempt_invalid_citations=len(failed),
-        first_attempt_uncited_fields=uncited,
-        retry_error=retry_error,
-        first_attempt_failed_quotes=[
-            {"field": row["field"], "source_node_id": row["source_node_id"], "verbatim_quote": row["verbatim_quote"]}
-            for row in failed
-        ],
+        citation_field_count=len(cited_fields),
+        citation_field_coverage_pct=(
+            100 * len(valid_cited_fields) / len(cited_fields) if cited_fields else None
+        ),
+        uncited_claim_count=len(best.get("uncited_claims", [])),
+        model_call_attempts=attempted_calls,
+        model_response_count=(
+            len(model_response_records) if model_response_records else len(model_calls)
+        ),
+        successful_model_call_count=(
+            sum(record["structured_response_valid"] for record in model_response_records)
+            if model_response_records else len(model_calls)
+        ),
+        invalid_structured_response_count=sum(
+            not record["structured_response_valid"] for record in model_response_records
+        ),
+        model_call_count=attempted_calls,
+        prompt_tokens_per_second=(
+            telemetry["prompt_eval_count"] / prompt_eval_seconds
+            if prompt_eval_seconds and prompt_eval_seconds > 0 else None
+        ),
+        generated_tokens_per_second=(
+            telemetry["eval_count"] / generation_seconds
+            if generation_seconds and generation_seconds > 0 else None
+        ),
+        attempts=attempted_calls,
+        ensemble_passes=min(2, len(candidates)),
+        react_planner_attempted=int(needs_react),
+        react_searches=react_count,
+        react_search_terms=search_terms,
+        react_search_term_count=len(search_terms),
+        react_retrieval_seconds=react_retrieval_seconds,
+        react_evidence_nodes=react_evidence_nodes,
+        react_evidence_chars=react_evidence_chars,
+        react_added_nodes=react_added_nodes,
+        adjudication_calls=int(len(candidates) > 2),
+        initial_evidence_nodes=len(evidence),
+        initial_evidence_chars=sum(len(str(row.get("text") or "")) for row in evidence),
+        conflicting_fields=conflicts,
+        verification_error=ensemble_error,
+        react_error=react_error,
     )
-    return {**best, "telemetry": telemetry}
+    telemetry["model_response_records"] = model_response_records or model_calls
+    return {
+        **best,
+        "raw_event": best.get("raw_event", best.get("event")),
+        "review_needed": best.get("status") != "ok" or bool(conflicts) or bool(react_error),
+        "conflicting_fields": conflicts,
+        "telemetry": telemetry,
+    }

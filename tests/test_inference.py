@@ -69,6 +69,39 @@ class OllamaClassificationTests(unittest.TestCase):
                 self.assertIs(payload["think"], False)
                 self.assertEqual(payload["format"]["type"], "object")
 
+    def test_invalid_first_response_keeps_ollama_usage_telemetry(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1"}
+        evidence = [{
+            **document, "node_id": "node-1", "label": "Page", "page": 1,
+            "text": "Order filing",
+        }]
+        response = Mock(ok=True, **{"json.return_value": {
+            "message": {"content": '{"event":'},
+            "done_reason": "stop",
+            "prompt_eval_count": 900,
+            "eval_count": 80,
+            "total_duration": 2_000_000_000,
+            "load_duration": 100_000_000,
+            "prompt_eval_duration": 500_000_000,
+            "eval_duration": 1_000_000_000,
+        }})
+        with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
+            classification.requests, "post", return_value=response
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid JSON") as error:
+                classification.classify_order_filing(
+                    document, evidence, model="test-model", base_url="http://localhost:11434",
+                )
+
+        [record] = error.exception.model_response_records
+        self.assertEqual(record["call_kind"], "initial_extraction")
+        self.assertEqual(record["prompt_eval_count"], 900)
+        self.assertEqual(record["eval_count"], 80)
+        self.assertEqual(record["model_load_seconds"], 0.1)
+        self.assertEqual(record["model_prompt_eval_seconds"], 0.5)
+        self.assertEqual(record["model_eval_seconds"], 1.0)
+        self.assertFalse(record["structured_response_valid"])
+
 
     def test_runtime_error_during_quote_retry_keeps_first_attempt(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
@@ -83,11 +116,76 @@ class OllamaClassificationTests(unittest.TestCase):
                 "model_prompt_eval_seconds": 0.0, "model_eval_seconds": 1.0,
             },
         }
-        with patch.object(classification, "_classify_once", side_effect=[first, RuntimeError("token repeat limit reached")]):
+        with patch.object(classification.config, "RETRIEVAL_NUM_CTX", 8192), patch.object(
+            classification, "_classify_once", side_effect=[first, RuntimeError("token repeat limit reached")]
+        ) as classify, patch.object(
+            classification, "_plan_react_search", side_effect=RuntimeError("planner unavailable")
+        ):
             prediction = classification.classify_order_filing(document, [{"text": "evidence"}])
 
-        self.assertIn("token repeat limit reached", prediction["telemetry"]["retry_error"])
-        self.assertEqual(prediction["telemetry"]["attempts"], 2)
+        self.assertEqual([call.kwargs["num_ctx"] for call in classify.call_args_list], [8192, 8192])
+        self.assertIn("token repeat limit reached", prediction["telemetry"]["verification_error"])
+        self.assertEqual(prediction["telemetry"]["attempts"], 3)
+
+    def test_disagreement_triggers_one_scoped_search_and_adjudication(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1"}
+        evidence = [{
+            **document, "filing_id": "one", "node_id": "page-1", "label": "Page",
+            "page": 1, "text": "Order amount Rs. 20 lakh; delivery within 18 months.",
+        }]
+
+        def candidate(duration, event_valid):
+            return {
+                "event": "new_order", "raw_event": "new_order", "status": "ok" if event_valid else "needs_review",
+                "role": "receives_work", "stage": "contract_signed", "order_amount": 20,
+                "amount_qualifier": "exact", "amount_unit": "lakh", "currency_code": "INR",
+                "duration_value": duration, "duration_unit": "months", "currency": None,
+                "unit_price": None, "order_quantity": None, "capacity": None,
+                "contract_period": None, "execution_months": duration,
+                "decision_note": "delivery within 18 months",
+                "citations": [{"field": "event", "source_node_id": "page-1",
+                               "verbatim_quote": "Order", "valid": event_valid}],
+                "uncited_claims": [],
+                "telemetry": {
+                    "model": "test", "latency_seconds": 1.0, "prompt_eval_count": 10,
+                    "eval_count": 2, "model_total_seconds": 0.8, "model_load_seconds": 0.1,
+                    "model_prompt_eval_seconds": 0.2, "model_eval_seconds": 0.5,
+                },
+            }
+
+        first, independent, final = candidate(18, False), candidate(None, False), candidate(18, True)
+        retrieved = [{
+            **document, "filing_id": "one", "node_id": "page-2", "label": "Page",
+            "page": 2, "text": "Time period by which the order is to be executed: 18 months.",
+        }]
+        with patch.object(
+            classification, "_classify_once", side_effect=[first, independent, final]
+        ) as classify, patch.object(
+            classification, "_plan_react_search",
+            return_value=(["time period for execution"], ["duration_value"], {
+                "latency_seconds": 0.5, "prompt_eval_count": 4, "eval_count": 1,
+            }),
+        ), patch.object(
+            classification.config, "RETRIEVAL_NUM_CTX", 8192
+        ):
+            prediction = classification.classify_order_filing(
+                document, evidence, evidence_retriever=lambda terms: retrieved
+            )
+
+        self.assertEqual(len(classify.call_args_list), 3)
+        self.assertEqual(classify.call_args_list[-1].args[1][0]["node_id"], "page-2")
+        self.assertEqual(prediction["duration_value"], 18)
+        self.assertEqual(prediction["status"], "ok")
+        self.assertEqual(prediction["telemetry"]["react_searches"], 1)
+        self.assertEqual(prediction["telemetry"]["attempts"], 4)
+        self.assertEqual(prediction["telemetry"]["prompt_eval_count"], 34)
+        self.assertEqual(prediction["telemetry"]["eval_count"], 7)
+        self.assertEqual(prediction["telemetry"]["latency_seconds"], 3.5)
+        self.assertEqual(prediction["telemetry"]["successful_model_call_count"], 4)
+        self.assertAlmostEqual(prediction["telemetry"]["prompt_tokens_per_second"], 34 / 0.6)
+        self.assertAlmostEqual(prediction["telemetry"]["generated_tokens_per_second"], 7 / 1.5)
+        self.assertEqual(prediction["telemetry"]["react_evidence_nodes"], 1)
+        self.assertEqual(prediction["telemetry"]["react_added_nodes"], 1)
 
     def test_amount_quote_recognizes_rupee_symbol_without_regex_pattern_error(self):
         quote = "Order exceeding " + chr(0x20B9) + "1,800 crore"
@@ -154,6 +252,13 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["value_inr"], 30_450_000)
         self.assertEqual(prediction["execution_months"], 6)
         self.assertTrue(all(citation["valid"] for citation in prediction["citations"]))
+        self.assertEqual(prediction["telemetry"]["model_response_count"], 2)
+        self.assertEqual(prediction["telemetry"]["successful_model_call_count"], 2)
+        self.assertEqual(
+            [call["call_kind"] for call in prediction["telemetry"]["model_response_records"]],
+            ["initial_extraction", "independent_verification"],
+        )
+        self.assertIsNone(prediction["telemetry"]["model_load_seconds"])
 
     def test_reported_value_keeps_its_qualifier_without_inventing_a_range_amount(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
@@ -189,11 +294,15 @@ class OllamaClassificationTests(unittest.TestCase):
             response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
             with self.subTest(event=event, event_cited=event_cited, qualifier=qualifier), \
                  patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), \
+                 patch.object(classification, "_plan_react_search", return_value=(
+                     ["time period", "order value"], ["event"], {},
+                 )), \
                  patch.object(classification.requests, "post", return_value=response):
                 prediction = classification.classify_order_filing(
                     document, evidence, model="test-model", base_url="http://localhost:11434",
                 )
-            self.assertEqual(prediction["event"], event if event_cited else None)
+            self.assertEqual(prediction["event"], event)
+            self.assertEqual(prediction["status"], "ok" if event_cited else "needs_review")
             self.assertEqual(prediction["order_amount"], 240 if expected is not None else None)
             expected_qualifier = {"not_asserted": "other", None: "exact"}.get(qualifier, qualifier)
             self.assertEqual(prediction["amount_qualifier"], expected_qualifier)

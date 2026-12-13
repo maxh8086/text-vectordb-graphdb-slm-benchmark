@@ -365,17 +365,19 @@ def retrieve_order_evidence(
     document: dict[str, str],
     max_nodes: int = 24,
     max_chars: int = 18000,
+    query_terms: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch and rank candidate passages from one filing without mixing issuers."""
     if max_nodes < 1 or max_chars < 1:
         raise ValueError("max_nodes and max_chars must both be positive")
 
     rows = corpus.content_nodes(filing_ids=[document["filing_id"]])
+    terms = [term.casefold() for term in (*ORDER_EVIDENCE_TERMS, *(query_terms or []))]
     for row in rows:
         folded = str(row.get("text") or "").casefold()
         row["relevance"] = sum(
             min(folded.count(term), 3) * (3 if " " in term else 1)
-            for term in ORDER_EVIDENCE_TERMS
+            for term in terms
         )
 
     rows.sort(key=lambda row: (-row["relevance"], row["page"], row["node_id"]))

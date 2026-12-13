@@ -157,12 +157,12 @@ def generate_json(
 
 
 @lru_cache(maxsize=2)
-def _load_embedder(model_id: str, cache_dir: str | None):
+def _load_embedder(model_id: str, cache_dir: str | None, device: str | None = None):
     from sentence_transformers import SentenceTransformer
 
     import torch
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     return SentenceTransformer(model_id, cache_folder=cache_dir, device=device)
 
 
@@ -173,7 +173,7 @@ def embed_texts(texts: list[str], model_id: str | None = None, batch_size: int =
     if not texts:
         return []
     model_id = model_id or config.TRANSFORMERS_EMBEDDING_MODEL_ID
-    model = _load_embedder(model_id, _cache_path())
+    model = _load_embedder(model_id, _cache_path(), config.TRANSFORMERS_EMBEDDING_DEVICE)
     vectors = model.encode(
         texts,
         batch_size=batch_size,

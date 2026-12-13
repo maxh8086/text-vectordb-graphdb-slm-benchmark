@@ -1,5 +1,6 @@
 """Input values the notebook assigns before it calls the pipeline modules."""
 CORPUS_DIR = None
+PAGE_IMAGE_DIR = None
 EFFICIENCY_ACCURACY_TOLERANCE_PP = None
 FX_RATES_PATH = None
 IN_COLAB = None
@@ -12,6 +13,8 @@ INFERENCE_BACKEND = "transformers"
 EMBEDDING_BACKEND = "transformers"
 TRANSFORMERS_MODEL_ID = "google/gemma-4-E4B-it"
 TRANSFORMERS_EMBEDDING_MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
+TRANSFORMERS_EMBEDDING_DEVICE = None
+RETRIEVAL_NUM_CTX = 32768
 MODEL_CACHE_DIR = None
 LOAD_MODEL_IN_4BIT = True
 PLAIN_OVERFLOW_FRACTION = None

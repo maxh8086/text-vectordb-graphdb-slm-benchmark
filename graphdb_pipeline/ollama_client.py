@@ -13,6 +13,7 @@ from graphdb_pipeline import config
 
 
 OLLAMA_SERVE_TIMEOUT_SECONDS = 90
+GEMMA_DRAFT_ALIAS = "gemma4-e4b-draft"
 
 # Keep the selected GGUF model resident between calls.
 OLLAMA_KEEP_ALIVE = "30m"
@@ -81,7 +82,8 @@ def _check_chat_response(base_url: str, model: str) -> None:
         "options": {"temperature": 0, "num_ctx": 1024, "num_predict": 16},
         "messages": [{"role": "user", "content": "Reply with only OK."}],
     }
-    if _is_hf_qwen35(model):
+    if _is_hf_qwen35(model) or model in {GEMMA_DRAFT_ALIAS, f"{GEMMA_DRAFT_ALIAS}:latest"}:
+
         payload["think"] = False
         payload["options"].update(num_ctx=4096, num_predict=128)
     elif not model.startswith("hf.co/"):

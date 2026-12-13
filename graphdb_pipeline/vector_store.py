@@ -139,6 +139,7 @@ def retrieve_vector_order_evidence(
     collection,
     max_nodes: int = 24,
     max_chars: int = 18000,
+    query: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve cosine-nearest passages from one filing and preserve source-node provenance."""
     global _vector_query_embedding
@@ -146,10 +147,11 @@ def retrieve_vector_order_evidence(
         raise ValueError("max_nodes and max_chars must both be positive")
     if collection.count() == 0:
         raise RuntimeError("The Chroma index is empty; build it before running the comparison")
-    if _vector_query_embedding is None:
+    if query is None and _vector_query_embedding is None:
         _vector_query_embedding = embed_texts([config.VECTOR_QUERY])[0]
+    query_embedding = _vector_query_embedding if query is None else embed_texts([query])[0]
     result = collection.query(
-        query_embeddings=[_vector_query_embedding],
+        query_embeddings=[query_embedding],
         n_results=min(max_nodes, collection.count()),
         where={"filing_id": document["filing_id"]},
         include=["documents", "metadatas", "distances"],

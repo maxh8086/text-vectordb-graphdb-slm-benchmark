@@ -17,6 +17,7 @@ chroma_db/
 /data.zip
 /data/extraction_tests/
 /data/benchmark_runs/
+/data/v5_local/
 /data/corpora/_replaced/
 /data/corpora/pdf_files/.DS_Store
 /graph_db_kuzu

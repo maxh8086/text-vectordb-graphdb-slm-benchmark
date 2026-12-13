@@ -23,8 +23,8 @@ def _split_code(value: str) -> str:
 
 
 
-def _optional_number(value, field: str, seq_id: str) -> float | None:
-    """Parse a gold numeric field while preserving blank values as None and rejecting malformed values."""
+def _optional_number(value, field: str, seq_id: str) -> int | float | None:
+    """Parse a gold numeric field, using integers for whole values and floats for decimals."""
     if value is None or str(value).strip().casefold() in {"", "none", "null", "na", "n/a"}:
         return None
     try:
@@ -33,7 +33,7 @@ def _optional_number(value, field: str, seq_id: str) -> float | None:
         raise ValueError(f"Invalid {field} for {seq_id}: {value!r}") from exc
     if not math.isfinite(number):
         raise ValueError(f"Non-finite {field} for {seq_id}: {value!r}")
-    return number
+    return int(number) if number.is_integer() else number
 
 
 
@@ -117,6 +117,7 @@ def evaluate_order_predictions(
     gold_rows: list[dict[str, Any]],
     predictions: list[dict[str, Any]],
     manifest_documents: list[dict[str, str]],
+    run_telemetry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Join predictions to gold rows and calculate event, extraction, row, and retention scores."""
     prediction_by_id = {}
@@ -143,8 +144,11 @@ def evaluate_order_predictions(
     scored_rows = []
     for gold in gold_rows:
         prediction = prediction_by_id.get(gold["seq_id"], {})
-        prediction_ok = prediction.get("status") == "ok"
-        predicted_event = prediction.get("event") if prediction_ok else None
+        prediction_status = prediction.get("status")
+        predicted_event = (
+            prediction.get("event")
+            if prediction_status in {"ok", "needs_review"} else None
+        )
         event_ok = predicted_event == gold["event"]
         is_order = gold["event"] == "new_order"
         value_ok = _optional_numbers_match(
@@ -195,16 +199,109 @@ def evaluate_order_predictions(
     }
     citations = [citation for prediction in predictions for citation in prediction.get("citations", [])]
     valid = sum(bool(citation.get("valid")) for citation in citations)
+    model_telemetry = [prediction.get("telemetry", {}) for prediction in predictions]
     latencies = [
-        row["telemetry"]["latency_seconds"] for row in predictions
-        if row.get("telemetry", {}).get("latency_seconds") is not None
+        telemetry["latency_seconds"] for telemetry in model_telemetry
+        if telemetry.get("latency_seconds") is not None
     ]
+    event_tp = sum(
+        row["gold_event"] == "new_order" and row["predicted_event"] == "new_order"
+        for row in scored_rows
+    )
+    event_fp = sum(
+        row["gold_event"] != "new_order" and row["predicted_event"] == "new_order"
+        for row in scored_rows
+    )
+    event_fn = sum(
+        row["gold_event"] == "new_order" and row["predicted_event"] != "new_order"
+        for row in scored_rows
+    )
+    event_precision = event_tp / (event_tp + event_fp) if event_tp + event_fp else None
+    event_recall = event_tp / (event_tp + event_fn) if event_tp + event_fn else None
+    event_f1 = (
+        2 * event_precision * event_recall / (event_precision + event_recall)
+        if event_precision is not None and event_recall is not None and event_precision + event_recall
+        else None
+    )
+    prompt_eval_seconds = sum(float(t.get("model_prompt_eval_seconds") or 0) for t in model_telemetry)
+    generation_seconds = sum(float(t.get("model_eval_seconds") or 0) for t in model_telemetry)
+    successful_calls = sum(int(t.get("successful_model_call_count", 0) or 0) for t in model_telemetry)
+    response_count = sum(int(t.get("model_response_count", t.get("successful_model_call_count", 0)) or 0) for t in model_telemetry)
+    invalid_responses = sum(int(t.get("invalid_structured_response_count", 0) or 0) for t in model_telemetry)
+    attempted_calls = sum(int(t.get("model_call_attempts", t.get("attempts", 0)) or 0) for t in model_telemetry)
+    reviewed = sum(prediction.get("status") == "needs_review" for prediction in predictions)
+    total_prompt_tokens = sum(int(t.get("prompt_eval_count", 0) or 0) for t in model_telemetry)
+    total_generated_tokens = sum(int(t.get("eval_count", 0) or 0) for t in model_telemetry)
+    run_telemetry = run_telemetry or {}
+    resource_telemetry = run_telemetry.get("resources", {})
+    gpu_telemetry = resource_telemetry.get("gpus", [])
     summary = summarize(scored_rows)
     summary.update({
+        "event_precision_pct": 100 * event_precision if event_precision is not None else None,
+        "event_recall_pct": 100 * event_recall if event_recall is not None else None,
+        "event_f1_pct": 100 * event_f1 if event_f1 is not None else None,
         "quote_validity_pct": 100 * valid / len(citations) if citations else None,
         "valid_citations": valid, "total_citations": len(citations),
+        "citation_field_coverage_pct": (
+            sum(
+                float(t["citation_field_coverage_pct"])
+                for t in model_telemetry if t.get("citation_field_coverage_pct") is not None
+            ) / sum(t.get("citation_field_coverage_pct") is not None for t in model_telemetry)
+            if any(t.get("citation_field_coverage_pct") is not None for t in model_telemetry)
+            else None
+        ),
+        "uncited_claim_count": sum(int(t.get("uncited_claim_count", 0) or 0) for t in model_telemetry),
+        "needs_review_count": reviewed,
+        "needs_review_pct": 100 * reviewed / len(predictions) if predictions else None,
         "mean_latency_seconds": sum(latencies) / len(latencies) if latencies else None,
+        "total_model_response_seconds": sum(float(t.get("latency_seconds", 0) or 0) for t in model_telemetry),
+        "total_prompt_tokens": total_prompt_tokens,
+        "total_generated_tokens": total_generated_tokens,
+        "model_call_count": attempted_calls or sum(
+            int(t.get("attempts", 1 if t.get("model") else 0) or 0) for t in model_telemetry
+        ),
+        "attempted_model_call_count": attempted_calls,
+        "model_response_count": response_count,
+        "successful_model_call_count": successful_calls,
+        "invalid_structured_response_count": invalid_responses,
+        "ensemble_pass_count": sum(int(t.get("ensemble_passes", 0) or 0) for t in model_telemetry),
+        "react_planner_attempt_count": sum(int(t.get("react_planner_attempted", 0) or 0) for t in model_telemetry),
+        "adjudication_call_count": sum(int(t.get("adjudication_calls", 0) or 0) for t in model_telemetry),
+        "react_search_count": sum(int(t.get("react_searches", 0) or 0) for t in model_telemetry),
+        "total_react_retrieval_seconds": sum(float(t.get("react_retrieval_seconds", 0) or 0) for t in model_telemetry),
+        "total_initial_evidence_nodes": sum(int(t.get("initial_evidence_nodes", 0) or 0) for t in model_telemetry),
+        "total_initial_evidence_chars": sum(int(t.get("initial_evidence_chars", 0) or 0) for t in model_telemetry),
+        "total_react_evidence_nodes": sum(int(t.get("react_evidence_nodes", 0) or 0) for t in model_telemetry),
+        "total_react_evidence_chars": sum(int(t.get("react_evidence_chars", 0) or 0) for t in model_telemetry),
+        "ollama_total_runtime_seconds": sum(float(t.get("model_total_seconds") or 0) for t in model_telemetry),
+        "ollama_model_load_seconds": sum(float(t.get("model_load_seconds") or 0) for t in model_telemetry),
+        "ollama_prompt_eval_seconds": prompt_eval_seconds or None,
+        "ollama_generation_seconds": generation_seconds or None,
+        "prompt_tokens_per_second": (
+            total_prompt_tokens / prompt_eval_seconds if prompt_eval_seconds > 0 else None
+        ),
+        "generated_tokens_per_second": (
+            total_generated_tokens / generation_seconds if generation_seconds > 0 else None
+        ),
+        "total_retrieval_seconds": sum(float(t.get("retrieval_seconds", 0) or 0) for t in model_telemetry),
+        "method_wall_clock_seconds": run_telemetry.get(
+            "processing_seconds", run_telemetry.get("wall_clock_seconds")
+        ),
+        "resource_monitor_overhead_seconds": run_telemetry.get("resource_monitor_overhead_seconds"),
+        "process_peak_rss_mib": resource_telemetry.get("process_peak_rss_mib"),
+        "ollama_process_peak_rss_mib": resource_telemetry.get("ollama_process_peak_rss_mib"),
+        "ollama_process_avg_cpu_pct": resource_telemetry.get("ollama_process_avg_cpu_pct"),
+        "ollama_process_metrics_available": resource_telemetry.get("ollama_process_metrics_available"),
+        "gpu_peak_memory_used_mib": (
+            max((gpu["max_memory_used_mib"] for gpu in gpu_telemetry), default=None)
+        ),
+        "gpu_avg_utilization_pct": (
+            sum(gpu["avg_utilization_pct"] for gpu in gpu_telemetry) / len(gpu_telemetry)
+            if gpu_telemetry else None
+        ),
+        "gpu_resource_sample_count": sum(gpu.get("sample_count", 0) for gpu in gpu_telemetry),
         "prediction_status_counts": dict(Counter(row.get("status", "missing_prediction") for row in predictions)),
+        "run_telemetry": run_telemetry,
         "benchmark_complete": benchmark_complete,
         "manifest_rows": len(manifest_ids),
         "manifest_predictions": len(manifest_ids) - len(missing_manifest),

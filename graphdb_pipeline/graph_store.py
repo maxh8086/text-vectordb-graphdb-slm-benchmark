@@ -13,7 +13,7 @@ import kuzu
 from graph_schema_improvements import create_regulatory_block_node
 from graph_schema_improvements import link_rows_to_block
 from graphdb_pipeline import config
-from graphdb_pipeline.pdf_parsing import parse_pdf
+from graphdb_pipeline.pdf_parsing_v4 import parse_pdf
 from table_optimization import create_enhanced_row_text
 from table_optimization import detect_field_type
 from table_optimization import extract_duration
@@ -54,34 +54,44 @@ class KuzuCorpus:
         self.db = None
         self.conn = None
         self._session_depth = 0
-        self.nodes: dict[str, dict[str, Any]] = {}
-        self.edges: list[dict[str, str]] = []
         self.last_parse_seconds = 0.0
 
     @contextmanager
     def session(self):
         """Open the database for the block and release its file lock when the outermost block ends."""
-        if self._session_depth == 0:
-            self.db = kuzu.Database(str(self.path))
-            self.conn = kuzu.Connection(self.db)
-        self._session_depth += 1
-        try:
+        if self._session_depth:
             yield self
+            return
+        self.db = kuzu.Database(str(self.path), buffer_pool_size=256 * 1024**2)
+        try:
+            self.conn = kuzu.Connection(self.db)
+            self._session_depth = 1
+            try:
+                yield self
+            finally:
+                self._session_depth = 0
+                try:
+                    self.conn.close()
+                finally:
+                    self.conn = None
         finally:
-            self._session_depth -= 1
-            if self._session_depth == 0:
-                self.conn = None
+            try:
+                self.db.close()
+            finally:
                 self.db = None
 
     def run_cypher(self, query: str, **parameters: Any) -> list[dict[str, Any]]:
         """Execute a parameterized Cypher query and return its rows as ordinary dictionaries."""
         with self.session():
             result = self.conn.execute(query, parameters)
-            columns = result.get_column_names()
-            rows: list[dict[str, Any]] = []
-            while result.has_next():
-                rows.append(dict(zip(columns, result.get_next())))
-        return rows
+            try:
+                columns = result.get_column_names()
+                rows: list[dict[str, Any]] = []
+                while result.has_next():
+                    rows.append(dict(zip(columns, result.get_next())))
+                return rows
+            finally:
+                result.close()
 
     @_in_session
     def create_schema(self) -> None:
@@ -98,7 +108,9 @@ class KuzuCorpus:
             )
         self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_SECTION(FROM Filing TO Section)")
         self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_PARAGRAPH(FROM Section TO Paragraph)")
+        self.run_cypher("CREATE NODE TABLE IF NOT EXISTS PageImage(id STRING, filing_id STRING, page INT64, image_path STRING, PRIMARY KEY(id))")
         self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_TABLE_ROW(FROM Section TO TableRow)")
+        self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_PAGE_IMAGE(FROM Filing TO PageImage)")
 
     @_in_session
     def ingest(self, document: dict[str, str]) -> dict[str, int]:
@@ -143,7 +155,7 @@ class KuzuCorpus:
                     "row_ids": [row["node_id"] for row in group],
                 })
                 block_index += 1
-        for label in ("RegulatoryBlock", "Paragraph", "TableRow", "Section"):
+        for label in ("RegulatoryBlock", "Paragraph", "TableRow", "Section", "PageImage"):
             self.run_cypher(f"MATCH (n:{label}) WHERE n.filing_id = $id DETACH DELETE n", id=filing_id)
         self.run_cypher("MATCH (f:Filing {id: $id}) DETACH DELETE f", id=filing_id)
         self.run_cypher(
@@ -160,7 +172,21 @@ class KuzuCorpus:
             char_len=len(full_text),
         )
 
-        relationship_for = {"Section": "HAS_SECTION", "Paragraph": "HAS_PARAGRAPH", "TableRow": "HAS_TABLE_ROW"}
+        image_nodes = [node for node in nodes if node["label"] == "PageImage"]
+        image_payload = [{"id": node["node_id"], "filing_id": filing_id,
+                          "page": node["page"], "image_path": node["image_path"]}
+                         for node in image_nodes]
+        if image_payload:
+            self.run_cypher(
+                "UNWIND $rows AS row CREATE (image:PageImage {id: row.id, filing_id: row.filing_id, "
+                "page: row.page, image_path: row.image_path}) WITH image MATCH (filing:Filing {id: image.filing_id}) "
+                "CREATE (filing)-[:HAS_PAGE_IMAGE]->(image)", rows=image_payload,
+            )
+
+        relationship_for = {
+            "Section": "HAS_SECTION", "Paragraph": "HAS_PARAGRAPH",
+            "TableRow": "HAS_TABLE_ROW", "PageImage": "HAS_PAGE_IMAGE",
+        }
         child_counts: Counter[str] = Counter()
         for label in ("Section", "Paragraph", "TableRow"):
             batch = [node for node in nodes if node["label"] == label]
@@ -212,18 +238,12 @@ class KuzuCorpus:
             )
             link_rows_to_block(self, spec["row_ids"], spec["block_id"])
 
-        for node in nodes:
-            self.nodes[node["node_id"]] = node
-            if node["parent_id"]:
-                self.edges.append({
-                    "source": node["parent_id"], "target": node["node_id"],
-                    "rel": relationship_for[node["label"]],
-                })
         return {
             "pages": page_count,
             "sections": child_counts["Section"],
             "paragraphs": child_counts["Paragraph"],
             "table_rows": child_counts["TableRow"],
+            "page_images": len(image_payload),
             "characters": len(full_text),
         }
 
@@ -345,17 +365,19 @@ def retrieve_order_evidence(
     document: dict[str, str],
     max_nodes: int = 24,
     max_chars: int = 18000,
+    query_terms: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch and rank candidate passages from one filing without mixing issuers."""
     if max_nodes < 1 or max_chars < 1:
         raise ValueError("max_nodes and max_chars must both be positive")
 
     rows = corpus.content_nodes(filing_ids=[document["filing_id"]])
+    terms = [term.casefold() for term in (*ORDER_EVIDENCE_TERMS, *(query_terms or []))]
     for row in rows:
         folded = str(row.get("text") or "").casefold()
         row["relevance"] = sum(
             min(folded.count(term), 3) * (3 if " " in term else 1)
-            for term in ORDER_EVIDENCE_TERMS
+            for term in terms
         )
 
     rows.sort(key=lambda row: (-row["relevance"], row["page"], row["node_id"]))

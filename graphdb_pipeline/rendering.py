@@ -140,9 +140,10 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             "border-radius:8px;background:var(--vscode-editorWidget-background,#fff)'>"
             f"<summary><b>{escape(row.get('symbol','?'))} ({escape(row.get('seq_id','?'))})</b> â€” "
             f"<span style='color:{status_color}'>{escape(status)}</span> â€” "
-            f"{escape(str(row.get('event')))} | INR {escape(str(row.get('value_inr')))} | "
+            f"{escape(str(row.get('event')))} | {_amount_trace_label(row)} | "
             f"{escape(str(row.get('execution_months')))} months</summary>"
             f"<p>{escape(str(row.get('decision_note', row.get('error',''))))}</p>{warning_html}"
+            f"<p>{escape(_reported_extra_fields(row))}</p>"
             f"<ol>{citations}</ol></details>"
         )
     return (
@@ -167,6 +168,22 @@ def _render_vector_run_progress(index: int, total: int, document: dict[str, str]
 
 
 
+def _amount_trace_label(row: dict[str, Any]) -> str:
+    amount = row.get("order_amount")
+    unit = row.get("amount_unit")
+    qualifier = row.get("amount_qualifier")
+    if amount is not None:
+        label = f"reported amount {amount} {unit or ''}".strip()
+    else:
+        label = "no single amount" if qualifier == "range" else "no numeric amount"
+    return escape(f"{label} ({qualifier.replace('_', ' ')})" if qualifier else label)
+
+
+def _reported_extra_fields(row: dict[str, Any]) -> str:
+    fields = ("capacity", "currency", "unit_price", "order_quantity", "contract_period")
+    return " | ".join(f"{field}: {row[field]}" for field in fields if row.get(field) is not None)
+
+
 def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
     """Render collapsible vector decisions with their exact-quote citations."""
     cards = []
@@ -181,8 +198,8 @@ def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
             "<details style='margin:8px 0;padding:10px;border:1px solid var(--vscode-panel-border,#d0d7de)'>"
             f"<summary>{escape(row.get('symbol', '?'))} ({escape(row.get('seq_id', '?'))}) - "
             f"{escape(row.get('status', 'unknown'))} | {escape(str(row.get('event')))} | "
-            f"INR {escape(str(row.get('value_inr')))} | {escape(str(row.get('execution_months')))} months</summary>"
-            f"<p>{detail}</p><ol>{citations}</ol></details>"
+            f"{_amount_trace_label(row)} | {escape(str(row.get('execution_months')))} months</summary>"
+            f"<p>{detail}</p><p>{escape(_reported_extra_fields(row))}</p><ol>{citations}</ol></details>"
         )
     return "<section style='color:var(--vscode-editor-foreground,#24292f)'>" + "".join(cards) + "</section>"
 

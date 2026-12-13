@@ -12,7 +12,7 @@ from graphdb_pipeline import config
 from graphdb_pipeline.classification import classify_order_filing
 from graphdb_pipeline.execution import iter_batched
 from graphdb_pipeline.graph_store import retrieve_order_evidence
-from graphdb_pipeline.pdf_parsing import extract_plain_text_pages
+from graphdb_pipeline.pdf_parsing_v4 import extract_plain_text_pages
 from graphdb_pipeline.rendering import _render_order_predictions
 from graphdb_pipeline.rendering import _render_order_progress
 from graphdb_pipeline.rendering import _render_vector_prediction_traces
@@ -60,7 +60,7 @@ def _run_plain_text_baseline(
             else:
                 try:
                     prediction = classify_order_filing(document, pages, num_ctx=config.PLAIN_TEXT_NUM_CTX)
-                except (requests.RequestException, ValueError) as exc:
+                except (requests.RequestException, ValueError, RuntimeError) as exc:
                     prediction = _plain_failure(
                         document, "model_error", str(exc), type(exc).__name__,
                         {"evidence_nodes": len(pages), "plain_pages": len(pages), "plain_chars": chars},
@@ -147,7 +147,7 @@ def _run_vector_baseline(
         else:
             try:
                 prediction = classify_order_filing(document, evidence or [])
-            except (requests.RequestException, ValueError) as exc:
+            except (requests.RequestException, ValueError, RuntimeError) as exc:
                 prediction = {
                     "filing_id": document["filing_id"], "split": document["split"],
                     "seq_id": document["seq_id"], "symbol": document["symbol"],
@@ -228,7 +228,7 @@ def _run_graph_baseline(
         else:
             try:
                 prediction = classify_order_filing(document, evidence or [])
-            except (requests.RequestException, ValueError) as exc:
+            except (requests.RequestException, ValueError, RuntimeError) as exc:
                 prediction = {
                     "filing_id": document["filing_id"], "split": document["split"],
                     "seq_id": document["seq_id"], "symbol": document["symbol"],

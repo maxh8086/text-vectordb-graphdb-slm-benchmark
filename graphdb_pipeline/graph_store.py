@@ -13,7 +13,7 @@ import kuzu
 from graph_schema_improvements import create_regulatory_block_node
 from graph_schema_improvements import link_rows_to_block
 from graphdb_pipeline import config
-from graphdb_pipeline.pdf_parsing import parse_pdf
+from graphdb_pipeline.pdf_parsing_v4 import parse_pdf
 from table_optimization import create_enhanced_row_text
 from table_optimization import detect_field_type
 from table_optimization import extract_duration
@@ -98,7 +98,9 @@ class KuzuCorpus:
             )
         self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_SECTION(FROM Filing TO Section)")
         self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_PARAGRAPH(FROM Section TO Paragraph)")
+        self.run_cypher("CREATE NODE TABLE IF NOT EXISTS PageImage(id STRING, filing_id STRING, page INT64, image_path STRING, PRIMARY KEY(id))")
         self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_TABLE_ROW(FROM Section TO TableRow)")
+        self.run_cypher("CREATE REL TABLE IF NOT EXISTS HAS_PAGE_IMAGE(FROM Filing TO PageImage)")
 
     @_in_session
     def ingest(self, document: dict[str, str]) -> dict[str, int]:
@@ -143,7 +145,7 @@ class KuzuCorpus:
                     "row_ids": [row["node_id"] for row in group],
                 })
                 block_index += 1
-        for label in ("RegulatoryBlock", "Paragraph", "TableRow", "Section"):
+        for label in ("RegulatoryBlock", "Paragraph", "TableRow", "Section", "PageImage"):
             self.run_cypher(f"MATCH (n:{label}) WHERE n.filing_id = $id DETACH DELETE n", id=filing_id)
         self.run_cypher("MATCH (f:Filing {id: $id}) DETACH DELETE f", id=filing_id)
         self.run_cypher(
@@ -160,7 +162,21 @@ class KuzuCorpus:
             char_len=len(full_text),
         )
 
-        relationship_for = {"Section": "HAS_SECTION", "Paragraph": "HAS_PARAGRAPH", "TableRow": "HAS_TABLE_ROW"}
+        image_nodes = [node for node in nodes if node["label"] == "PageImage"]
+        image_payload = [{"id": node["node_id"], "filing_id": filing_id,
+                          "page": node["page"], "image_path": node["image_path"]}
+                         for node in image_nodes]
+        if image_payload:
+            self.run_cypher(
+                "UNWIND $rows AS row CREATE (image:PageImage {id: row.id, filing_id: row.filing_id, "
+                "page: row.page, image_path: row.image_path}) WITH image MATCH (filing:Filing {id: image.filing_id}) "
+                "CREATE (filing)-[:HAS_PAGE_IMAGE]->(image)", rows=image_payload,
+            )
+
+        relationship_for = {
+            "Section": "HAS_SECTION", "Paragraph": "HAS_PARAGRAPH",
+            "TableRow": "HAS_TABLE_ROW", "PageImage": "HAS_PAGE_IMAGE",
+        }
         child_counts: Counter[str] = Counter()
         for label in ("Section", "Paragraph", "TableRow"):
             batch = [node for node in nodes if node["label"] == label]
@@ -224,6 +240,7 @@ class KuzuCorpus:
             "sections": child_counts["Section"],
             "paragraphs": child_counts["Paragraph"],
             "table_rows": child_counts["TableRow"],
+            "page_images": len(image_payload),
             "characters": len(full_text),
         }
 

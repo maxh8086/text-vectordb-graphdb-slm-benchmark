@@ -1,5 +1,6 @@
 """Input values the notebook assigns before it calls the pipeline modules."""
 CORPUS_DIR = None
+PAGE_IMAGE_DIR = None
 EFFICIENCY_ACCURACY_TOLERANCE_PP = None
 FX_RATES_PATH = None
 IN_COLAB = None

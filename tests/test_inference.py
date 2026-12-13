@@ -222,6 +222,18 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["telemetry"]["react_evidence_nodes"], 1)
         self.assertEqual(prediction["telemetry"]["react_added_nodes"], 1)
 
+    def test_numeric_evidence_matching_uses_decimal_value_not_text_format(self):
+        for number, text in (
+            (87.1, "INR 87.10 crore"),
+            (7.49, "INR 07.49 Crores approx."),
+            (30450000, "₹3,04,50,000/- excluding GST"),
+        ):
+            with self.subTest(number=number, text=text):
+                self.assertTrue(classification._number_in_evidence(number, [text]))
+
+        self.assertFalse(classification._number_in_evidence(87.1, ["INR 87.11 crore"]))
+        self.assertFalse(classification._number_in_evidence(7.49, ["INR 17.49 crore"]))
+
     def test_amount_quote_recognizes_rupee_symbol_without_regex_pattern_error(self):
         quote = "Order exceeding " + chr(0x20B9) + "1,800 crore"
         self.assertEqual(

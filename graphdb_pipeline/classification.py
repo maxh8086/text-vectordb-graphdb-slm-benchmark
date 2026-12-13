@@ -8,6 +8,7 @@ import csv
 import json
 import math
 import time
+from decimal import Decimal, InvalidOperation
 
 import requests
 
@@ -157,26 +158,26 @@ def convert_duration_to_months(value: Any, unit: str | None) -> float | None:
 
 
 
-def _number_token(number: Any) -> str | None:
-    """Format a number as it would be printed without separators: 725.33, 32688550, 11."""
-    if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
-        return None
-    if isinstance(number, int) or float(number).is_integer():
-        return str(int(number))
-    return f"{number:.10f}".rstrip("0").rstrip(".")
-
-
-
 def _number_in_evidence(number: Any, evidence_texts: list[str]) -> bool:
-    """True if the number appears as a standalone token in any evidence text, after removing digit-group separators."""
-    token = _number_token(number)
-    if token is None:
+    """Match numeric values, not their spelling, after removing digit-group separators."""
+    if isinstance(number, bool) or not isinstance(number, (int, float, Decimal)):
         return False
-    pattern = re.compile(rf"(?<!\d)(?<!\d\.){re.escape(token)}(?:\.0+)?(?!\.?\d)")
+    try:
+        target = Decimal(str(number))
+    except InvalidOperation:
+        return False
+    if not target.is_finite():
+        return False
+
     for text in evidence_texts:
         cleaned = re.sub(r"(?<=\d)[, ](?=\d)", "", _normalise_quote_text(text))
-        if pattern.search(cleaned):
-            return True
+        for token in re.findall(r"(?<![A-Za-z0-9])\d[\d,]*(?:\.\d+)?", cleaned):
+            try:
+                evidence_number = Decimal(token.replace(",", ""))
+            except InvalidOperation:
+                continue
+            if evidence_number == target:
+                return True
     return False
 
 

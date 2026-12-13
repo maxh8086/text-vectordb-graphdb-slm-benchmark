@@ -23,8 +23,8 @@ def _split_code(value: str) -> str:
 
 
 
-def _optional_number(value, field: str, seq_id: str) -> float | None:
-    """Parse a gold numeric field while preserving blank values as None and rejecting malformed values."""
+def _optional_number(value, field: str, seq_id: str) -> int | float | None:
+    """Parse a gold numeric field, using integers for whole values and floats for decimals."""
     if value is None or str(value).strip().casefold() in {"", "none", "null", "na", "n/a"}:
         return None
     try:
@@ -33,7 +33,7 @@ def _optional_number(value, field: str, seq_id: str) -> float | None:
         raise ValueError(f"Invalid {field} for {seq_id}: {value!r}") from exc
     if not math.isfinite(number):
         raise ValueError(f"Non-finite {field} for {seq_id}: {value!r}")
-    return number
+    return int(number) if number.is_integer() else number
 
 
 

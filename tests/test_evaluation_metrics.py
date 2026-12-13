@@ -1,9 +1,18 @@
 import unittest
 
-from graphdb_pipeline.evaluation import evaluate_order_predictions
+from graphdb_pipeline.evaluation import _optional_number, evaluate_order_predictions
 
 
 class EvaluationMetricsTests(unittest.TestCase):
+    def test_gold_numbers_use_integers_for_whole_amounts_and_floats_for_decimals(self):
+        whole = _optional_number("871000000", "value_inr", "one")
+        decimal = _optional_number("7.49", "value_inr", "two")
+
+        self.assertEqual(whole, 871000000)
+        self.assertIsInstance(whole, int)
+        self.assertEqual(decimal, 7.49)
+        self.assertIsInstance(decimal, float)
+
     def test_quality_and_performance_facts_are_aggregated_without_blending_them(self):
         gold_rows = [
             {

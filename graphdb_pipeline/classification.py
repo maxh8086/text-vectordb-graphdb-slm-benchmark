@@ -142,7 +142,10 @@ def convert_amount_to_inr(amount: Any, unit: str | None, currency_code: str | No
     if rate is None:
         outcome["status"] = "no_fx_rate"
         return outcome
-    outcome.update(value_inr=round(amount * UNIT_MULTIPLIER[scale] * rate, 2), status="ok")
+    value_inr = round(amount * UNIT_MULTIPLIER[scale] * rate, 2)
+    if value_inr.is_integer():
+        value_inr = int(value_inr)
+    outcome.update(value_inr=value_inr, status="ok")
     return outcome
 
 

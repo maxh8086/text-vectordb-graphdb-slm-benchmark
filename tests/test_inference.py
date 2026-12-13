@@ -109,6 +109,36 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["amount_qualifier"], "lower_bound")
         self.assertEqual(prediction["value_inr"], 18_000_000_000)
 
+    def test_gemma_accepts_metadata_and_note_citations_and_normalizes_units(self):
+        document = {"symbol": "GLOBAL", "seq_id": "106787446", "filing_id": "one", "split": "test"}
+        amount_quote = "\u20b93,04,50,000/- excluding GST"
+        text = f"Order awarded for {amount_quote}, to be completed in 6 Months. Scope includes civil works."
+        result = {
+            "event": "new_order", "role": "receives_work", "stage": "contract_signed",
+            "order_amount": None, "amount_qualifier": None, "amount_unit": " Unit ",
+            "currency_code": "inr", "duration_value": 6, "duration_unit": "Months",
+            "currency": None, "unit_price": None, "order_quantity": None,
+            "capacity": None, "contract_period": None, "decision_note": "Scope includes civil works.",
+            "evidence": [
+                {"field": field, "source_node_id": "node-1", "verbatim_quote": quote}
+                for field, quote in (("event", "Order awarded"), ("amount_unit", amount_quote),
+                                     ("decision_note", "Scope includes civil works."))
+            ],
+        }
+        evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": text}]
+        response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
+        with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
+            classification.requests, "post", return_value=response
+        ):
+            prediction = classification.classify_order_filing(
+                document, evidence, model="gemma4-e4b-draft", base_url="http://localhost:11434",
+            )
+        self.assertEqual(prediction["status"], "ok")
+        self.assertEqual(prediction["order_amount"], 30_450_000)
+        self.assertEqual(prediction["value_inr"], 30_450_000)
+        self.assertEqual(prediction["execution_months"], 6)
+        self.assertTrue(all(citation["valid"] for citation in prediction["citations"]))
+
     def test_reported_value_keeps_its_qualifier_without_inventing_a_range_amount(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
         for event, event_cited, quote, amount, qualifier, expected in (

@@ -26,7 +26,7 @@ ORDER_STAGES = {"l1_declared", "loa_received", "contract_signed", "empanelment",
 
 
 
-EVIDENCE_FIELDS = {"event", "role", "stage", "value_inr", "execution_months", "order_amount", "amount_qualifier", "duration", "currency", "unit_price", "order_quantity", "capacity", "contract_period"}
+EVIDENCE_FIELDS = {"event", "role", "stage", "value_inr", "execution_months", "order_amount", "amount_qualifier", "amount_unit", "currency_code", "duration", "currency", "unit_price", "order_quantity", "capacity", "contract_period", "decision_note"}
 
 
 
@@ -327,7 +327,7 @@ def _classify_once(
         f"Evidence passages:\n{context}\n\n"
         "Return event, role, stage, order_amount, amount_qualifier, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
         "evidence citations. Use evidence.field values event, role, stage, order_amount, amount_qualifier, duration, "
-        "currency, unit_price, order_quantity, capacity, or contract_period. Each citation quote must exactly match its node."
+        "currency, unit_price, order_quantity, capacity, contract_period, or decision_note. Each citation quote must exactly match its node."
         + (f"\n\n{retry_note}" if retry_note else "")
     )
     started = time.perf_counter()
@@ -421,7 +421,17 @@ def _classify_once(
         ):
             raise ValueError(f"Model returned an invalid {field}: {value!r}")
     for field, allowed in (("amount_unit", AMOUNT_UNITS), ("currency_code", CURRENCY_CODES), ("duration_unit", DURATION_UNITS)):
-        if result[field] is not None and result[field] not in allowed:
+        value = result[field]
+        if isinstance(value, str):
+            value = value.strip().lower()
+            if field == "amount_unit":
+                value = _UNIT_ALIASES.get(value, value)
+            elif field == "currency_code" and value != "other":
+                value = value.upper()
+            elif field == "duration_unit" and f"{value}s" in allowed:
+                value = f"{value}s"
+            result[field] = value
+        if value is not None and value not in allowed:
             raise ValueError(f"Model returned an invalid {field}: {result[field]!r}")
 
     qualifier = result["amount_qualifier"]
@@ -454,7 +464,7 @@ def _classify_once(
 
     if result["order_amount"] is None and result["amount_qualifier"] != "range":
         for citation in citations:
-            if citation["field"] not in {"order_amount", "amount_qualifier"} or not citation["valid"]:
+            if citation["field"] not in {"order_amount", "amount_qualifier", "amount_unit", "currency_code"} or not citation["valid"]:
                 continue
             recovered = _amount_from_quote(citation["verbatim_quote"])
             if recovered:

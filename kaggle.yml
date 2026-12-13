@@ -1,0 +1,11 @@
+project: Text_vs_VectorDB_vsGraphDB_Gemma4_E4B_Draft_v3
+kernel_slug: vaibhavpavtekar/text-vs-vectordb-vsgraphdb-gemma4-e4b-draft-v3
+code_file: >-
+  Text_vs_VectorDB_vsGraphDB_Gemma4_E4B_Draft_v3.ipynb
+accelerator: gpu
+internet: true
+privacy: private
+datasets: []
+competitions: []
+outputs:
+  download_to: .kaggle-outputs/

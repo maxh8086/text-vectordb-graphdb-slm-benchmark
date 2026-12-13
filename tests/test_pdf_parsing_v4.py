@@ -1,7 +1,9 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from graphdb_pipeline.pdf_parsing_v4 import extract_plain_text_pages, parse_pdf
+from graphdb_pipeline.pdf_parsing_v4 import _extract_pages, extract_plain_text_pages, parse_pdf
 
 
 DOCUMENT = {
@@ -11,6 +13,29 @@ DOCUMENT = {
 
 
 class V4PdfParsingTests(unittest.TestCase):
+    def test_failed_page_extraction_releases_native_resources(self):
+        text_page = MagicMock()
+        text_page.extract_text.side_effect = ValueError("invalid page text")
+        text_pdf = MagicMock()
+        text_pdf.__enter__.return_value.pages = [text_page]
+        image_pdf = MagicMock()
+        image_doc = image_pdf.__enter__.return_value
+        image_doc.__len__.return_value = 1
+        render_page = image_doc.__getitem__.return_value
+        bitmap = render_page.render.return_value
+
+        with TemporaryDirectory() as directory, \
+             patch("graphdb_pipeline.pdf_parsing_v4.config.PAGE_IMAGE_DIR", Path(directory)), \
+             patch("graphdb_pipeline.pdf_parsing_v4.pdfplumber.open", return_value=text_pdf), \
+             patch("graphdb_pipeline.pdf_parsing_v4.pdfium.PdfDocument", return_value=image_pdf):
+            with self.assertRaisesRegex(ValueError, "invalid page text"):
+                _extract_pages(DOCUMENT)
+
+        bitmap.to_pil.return_value.__exit__.assert_called_once()
+        bitmap.close.assert_called_once_with()
+        render_page.close.assert_called_once_with()
+        text_page.close.assert_called_once_with()
+
     def test_parse_pdf_keeps_ocr_text_and_page_image_provenance(self):
         page = {
             "page": 1, "native_text": "", "ocr_text": "ORDER VALUE 120 CRORE",

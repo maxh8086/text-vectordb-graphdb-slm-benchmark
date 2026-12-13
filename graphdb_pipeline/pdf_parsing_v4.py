@@ -12,7 +12,7 @@ import pypdfium2 as pdfium
 from graphdb_pipeline import config
 
 HEADING_RE = re.compile(r"^(?=.{3,120}$)[A-Z0-9][A-Z0-9\s&.,()/'-]*$")
-OCR_BATCH_SIZE = 5
+OCR_BATCH_SIZE = 2
 OCR_MIN_NATIVE_CHARS = 40
 
 
@@ -23,7 +23,7 @@ def _normalized_text(text: str) -> str:
 def _image_dir(document: dict[str, str]) -> Path:
     configured = getattr(config, "PAGE_IMAGE_DIR", None)
     root = Path(configured) if configured else Path(document["path"]).parent / ".page_images"
-    return root / Path(document["source_file"]).stem
+    return (root / Path(document["source_file"]).stem).resolve()
 
 
 @lru_cache(maxsize=1)
@@ -60,16 +60,28 @@ def _extract_pages(document: dict[str, str]) -> list[dict[str, Any]]:
     with pdfplumber.open(str(pdf_path)) as text_pdf, pdfium.PdfDocument(str(pdf_path)) as image_pdf:
         if len(text_pdf.pages) != len(image_pdf):
             raise ValueError("PDF text and image renderers returned different page counts")
-        for index, (text_page, render_page) in enumerate(zip(text_pdf.pages, image_pdf), start=1):
+        for index, text_page in enumerate(text_pdf.pages, start=1):
             image_path = image_dir / f"page-{index:04d}.png"
-            if not image_path.is_file():
-                render_page.render(scale=1.5).to_pil().save(image_path, format="PNG")
-            native_text = _normalized_text(text_page.extract_text(layout=True) or "")
-            item = {
-                "page": index, "native_text": native_text, "tables": text_page.extract_tables() or [],
-                "image_path": str(image_path.resolve()), "ocr_text": "",
-            }
-            pages.append(item)
+            try:
+                if not image_path.is_file():
+                    render_page = image_pdf[index - 1]
+                    try:
+                        bitmap = render_page.render(scale=1.5)
+                        try:
+                            with bitmap.to_pil() as image:
+                                image.save(image_path, format="PNG")
+                        finally:
+                            bitmap.close()
+                    finally:
+                        render_page.close()
+                native_text = _normalized_text(text_page.extract_text(layout=True) or "")
+                tables = text_page.extract_tables() or []
+            finally:
+                text_page.close()
+            pages.append({
+                "page": index, "native_text": native_text, "tables": tables,
+                "image_path": str(image_path), "ocr_text": "",
+            })
             if len(native_text) < OCR_MIN_NATIVE_CHARS:
                 scan_images.append(image_path)
 

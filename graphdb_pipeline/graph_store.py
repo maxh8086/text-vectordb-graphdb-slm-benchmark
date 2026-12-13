@@ -54,34 +54,44 @@ class KuzuCorpus:
         self.db = None
         self.conn = None
         self._session_depth = 0
-        self.nodes: dict[str, dict[str, Any]] = {}
-        self.edges: list[dict[str, str]] = []
         self.last_parse_seconds = 0.0
 
     @contextmanager
     def session(self):
         """Open the database for the block and release its file lock when the outermost block ends."""
-        if self._session_depth == 0:
-            self.db = kuzu.Database(str(self.path))
-            self.conn = kuzu.Connection(self.db)
-        self._session_depth += 1
-        try:
+        if self._session_depth:
             yield self
+            return
+        self.db = kuzu.Database(str(self.path), buffer_pool_size=256 * 1024**2)
+        try:
+            self.conn = kuzu.Connection(self.db)
+            self._session_depth = 1
+            try:
+                yield self
+            finally:
+                self._session_depth = 0
+                try:
+                    self.conn.close()
+                finally:
+                    self.conn = None
         finally:
-            self._session_depth -= 1
-            if self._session_depth == 0:
-                self.conn = None
+            try:
+                self.db.close()
+            finally:
                 self.db = None
 
     def run_cypher(self, query: str, **parameters: Any) -> list[dict[str, Any]]:
         """Execute a parameterized Cypher query and return its rows as ordinary dictionaries."""
         with self.session():
             result = self.conn.execute(query, parameters)
-            columns = result.get_column_names()
-            rows: list[dict[str, Any]] = []
-            while result.has_next():
-                rows.append(dict(zip(columns, result.get_next())))
-        return rows
+            try:
+                columns = result.get_column_names()
+                rows: list[dict[str, Any]] = []
+                while result.has_next():
+                    rows.append(dict(zip(columns, result.get_next())))
+                return rows
+            finally:
+                result.close()
 
     @_in_session
     def create_schema(self) -> None:
@@ -228,13 +238,6 @@ class KuzuCorpus:
             )
             link_rows_to_block(self, spec["row_ids"], spec["block_id"])
 
-        for node in nodes:
-            self.nodes[node["node_id"]] = node
-            if node["parent_id"]:
-                self.edges.append({
-                    "source": node["parent_id"], "target": node["node_id"],
-                    "rel": relationship_for[node["label"]],
-                })
         return {
             "pages": page_count,
             "sections": child_counts["Section"],

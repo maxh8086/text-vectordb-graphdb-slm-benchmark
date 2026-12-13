@@ -236,7 +236,11 @@ def _amount_trace_label(row: dict[str, Any]) -> str:
     unit = row.get("amount_unit")
     qualifier = row.get("amount_qualifier")
     if amount is not None:
-        label = f"reported amount {amount} {unit or ''}".strip()
+        try:
+            formatted_amount = f"{float(amount):.2f}"
+        except (TypeError, ValueError):
+            formatted_amount = str(amount)
+        label = f"reported amount {formatted_amount} {unit or ''}".strip()
     else:
         label = "no single amount" if qualifier == "range" else "no numeric amount"
     return escape(label)

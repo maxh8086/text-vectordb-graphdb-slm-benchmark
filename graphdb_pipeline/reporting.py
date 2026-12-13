@@ -74,9 +74,15 @@ def _citations_html(citations: list[dict[str, Any]]) -> str:
 
 
 def _prediction_html(prediction: dict[str, Any]) -> str:
+    raw_amount = prediction.get("order_amount")
+    if raw_amount is not None:
+        try:
+            raw_amount = f"{float(raw_amount):.2f}"
+        except (TypeError, ValueError):
+            raw_amount = str(raw_amount)
     amount = " / ".join(
         str(value) for value in (
-            prediction.get("order_amount"),
+            raw_amount,
             prediction.get("amount_qualifier"),
             prediction.get("amount_unit"),
             prediction.get("currency_code"),

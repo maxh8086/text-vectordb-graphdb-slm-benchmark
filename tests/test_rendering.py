@@ -60,10 +60,26 @@ class OrderPredictionRenderingTests(unittest.TestCase):
         }])
 
         self.assertIn(
-            "new_order | reported amount 268 crore | 24 months | (exact)",
+            "new_order | reported amount 268.00 crore | 24 months | (exact)",
             html,
         )
         self.assertIn("Review reason: missing a valid event-field citation.", html)
+
+    def test_trace_formats_one_decimal_amount_with_two_places(self):
+        html = _render_order_predictions([{
+            "symbol": "SAATVIKGL",
+            "seq_id": "106544741",
+            "status": "ok",
+            "event": "new_order",
+            "order_amount": 87.1,
+            "amount_unit": "crore",
+            "amount_qualifier": "exact",
+            "execution_months": None,
+            "citations": [],
+            "telemetry": {},
+        }])
+
+        self.assertIn("reported amount 87.10 crore", html)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,16 @@
+{
+  "id": "vaibhavpavtekar/text-vs-vectordb-vsgraphdb-gemma4-e4b-draft-v3",
+  "title": "Text_vs_VectorDB_vsGraphDB_Gemma4_E4B_Draft_v3",
+  "code_file": "Text_vs_VectorDB_vsGraphDB_Gemma4_E4B_Draft_v3.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": [],
+  "dataset_sources": [],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": []
+}

@@ -83,6 +83,7 @@ def _check_chat_response(base_url: str, model: str) -> None:
         "messages": [{"role": "user", "content": "Reply with only OK."}],
     }
     if _is_hf_qwen35(model) or model in {GEMMA_DRAFT_ALIAS, f"{GEMMA_DRAFT_ALIAS}:latest"}:
+
         payload["think"] = False
         payload["options"].update(num_ctx=4096, num_predict=128)
     elif not model.startswith("hf.co/"):

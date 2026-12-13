@@ -206,6 +206,7 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             f"{_amount_qualifier_trace_label(row)}</summary>"
             f"<p>{escape(str(row.get('decision_note', row.get('error',''))))}</p>{warning_html}"
             f"{event_review_note}{ensemble_note}{model_usage}"
+
             f"<p>{escape(_reported_extra_fields(row))}</p>"
             f"<ol>{citations}</ol></details>"
         )
@@ -249,6 +250,7 @@ def _amount_trace_label(row: dict[str, Any]) -> str:
 def _amount_qualifier_trace_label(row: dict[str, Any]) -> str:
     qualifier = row.get("amount_qualifier")
     return f" | ({escape(qualifier.replace('_', ' '))})" if qualifier else ""
+
 
 
 def _reported_extra_fields(row: dict[str, Any]) -> str:
@@ -304,6 +306,7 @@ def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
             f"{_amount_qualifier_trace_label(row)}</summary>"
             f"<p>{detail}</p>{event_review_note}{conflicts}{usage}"
             f"<p>{escape(_reported_extra_fields(row))}</p><ol>{citations}</ol></details>"
+
         )
     return "<section style='color:var(--vscode-editor-foreground,#24292f)'>" + "".join(cards) + "</section>"
 

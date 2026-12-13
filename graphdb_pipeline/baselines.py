@@ -155,6 +155,7 @@ def _run_plain_text_baseline(
                         num_ctx=config.PLAIN_TEXT_NUM_CTX,
                         evidence_retriever=lambda terms: _rank_plain_react_evidence(pages, terms),
                     )
+
                 except (requests.RequestException, ValueError, RuntimeError) as exc:
                     prediction = _plain_failure(
                         document, "model_error", str(exc), type(exc).__name__,
@@ -257,6 +258,7 @@ def _run_vector_baseline(
                         document, collection, query=" ".join(terms)
                     ),
                 )
+
             except (requests.RequestException, ValueError, RuntimeError) as exc:
                 prediction = {
                     "filing_id": document["filing_id"], "split": document["split"],
@@ -351,6 +353,7 @@ def _run_graph_baseline(
                         corpus, document, query_terms=terms
                     ),
                 )
+
             except (requests.RequestException, ValueError, RuntimeError) as exc:
                 prediction = {
                     "filing_id": document["filing_id"], "split": document["split"],

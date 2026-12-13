@@ -263,6 +263,7 @@ class OllamaClassificationTests(unittest.TestCase):
     def test_reported_value_keeps_its_qualifier_without_inventing_a_range_amount(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
         for event, event_cited, quote, amount, qualifier, expected in (
+            ("new_order", True, "Estimated Contract Value - Rs. 240 crore", 240, "approximate", 2_400_000_000),
             ("new_order", True, "Order exceeding Rs. 240 crore", 240, "lower_bound", 2_400_000_000),
             ("new_order", True, "Order of roughly Rs. 240 crore", 240, "approximate", 2_400_000_000),
             ("other", True, "Earlier order worth Rs. 200 to 240 crore", None, "range", None),

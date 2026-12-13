@@ -21,7 +21,7 @@ class EvaluationMetricsTests(unittest.TestCase):
         ]
         predictions = [
             {
-                "seq_id": "1", "symbol": "ONE", "status": "ok", "event": "new_order",
+                "seq_id": "1", "symbol": "ONE", "status": "needs_review", "event": "new_order",
                 "retention_event": "new_order", "value_inr": 100.0, "execution_months": 12.0,
                 "citations": [{"valid": True, "field": "event"}],
                 "telemetry": {
@@ -51,6 +51,10 @@ class EvaluationMetricsTests(unittest.TestCase):
         result = evaluate_order_predictions(gold_rows, predictions, manifest)
         summary = result["summary"]
 
+        self.assertEqual(result["rows"][0]["predicted_event"], "new_order")
+        self.assertTrue(result["rows"][0]["row_correct"])
+        self.assertEqual(result["rows"][0]["status"], "needs_review")
+        self.assertEqual(summary["needs_review_count"], 1)
         self.assertAlmostEqual(summary["event_precision_pct"], 50.0)
         self.assertAlmostEqual(summary["event_recall_pct"], 100.0)
         self.assertAlmostEqual(summary["event_f1_pct"], 100 / 1.5)

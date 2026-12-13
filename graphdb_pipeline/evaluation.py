@@ -144,8 +144,11 @@ def evaluate_order_predictions(
     scored_rows = []
     for gold in gold_rows:
         prediction = prediction_by_id.get(gold["seq_id"], {})
-        prediction_ok = prediction.get("status") == "ok"
-        predicted_event = prediction.get("event") if prediction_ok else None
+        prediction_status = prediction.get("status")
+        predicted_event = (
+            prediction.get("event")
+            if prediction_status in {"ok", "needs_review"} else None
+        )
         event_ok = predicted_event == gold["event"]
         is_order = gold["event"] == "new_order"
         value_ok = _optional_numbers_match(

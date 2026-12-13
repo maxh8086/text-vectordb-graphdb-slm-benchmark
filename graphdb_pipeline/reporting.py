@@ -13,7 +13,7 @@ _COMPARISON_METRICS = (
     ("New-order recall", "event_recall_pct", "%", "quality"),
     ("New-order F1", "event_f1_pct", "%", "quality"),
     ("Real-order retention", "real_order_retention_pct", "%", "quality"),
-    ("New-order value accuracy", "new_order_value_accuracy_pct", "%", "quality"),
+    ("INR value accuracy (gold key)", "new_order_value_accuracy_pct", "%", "quality"),
     ("Execution-month accuracy", "new_order_months_accuracy_pct", "%", "quality"),
     ("Exact-quote validity", "quote_validity_pct", "%", "quality"),
     ("Cited-field coverage", "citation_field_coverage_pct", "%", "quality"),
@@ -261,6 +261,9 @@ def write_benchmark_html_report(
         "this report does not name a fastest method as the winner.</p>"
         "<h2>Quality comparison</h2>"
         f"<table><thead><tr><th>Quality metric</th>{headers}</tr></thead><tbody>{''.join(quality_rows)}</tbody></table>"
+        "<p class='muted'>INR value accuracy compares the converted amount with the current numeric gold key "
+        "using a 0.5% relative tolerance. The key does not label source currency or amount qualifier, so this "
+        "metric does not score whether an amount was reported as estimated, approximate, or a bound.</p>"
         f"<h2>Manually gold-labelled extra fields</h2>{field_table}"
         "<h2>Performance comparison</h2>"
         f"<table><thead><tr><th>Runtime metric</th>{headers}</tr></thead><tbody>{''.join(performance_rows)}</tbody></table>"

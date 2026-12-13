@@ -1,6 +1,6 @@
 import unittest
 
-from graphdb_pipeline.rendering import _render_order_evaluation
+from graphdb_pipeline.rendering import _render_order_evaluation, _render_order_predictions
 
 
 class OrderEvaluationRenderingTests(unittest.TestCase):
@@ -40,6 +40,30 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
 
         self.assertIn("<td>not available</td>", html)
         self.assertIn("Real-order retention", html)
+
+
+class OrderPredictionRenderingTests(unittest.TestCase):
+    def test_trace_moves_qualifier_to_final_pipe_and_explains_review_reason(self):
+        html = _render_order_predictions([{
+            "symbol": "DBL",
+            "seq_id": "106635943",
+            "status": "needs_review",
+            "event": "new_order",
+            "order_amount": 268,
+            "amount_unit": "crore",
+            "amount_qualifier": "exact",
+            "execution_months": 24,
+            "decision_note": "Received a letter of award.",
+            "uncited_claims": ["event"],
+            "citations": [],
+            "telemetry": {},
+        }])
+
+        self.assertIn(
+            "new_order | reported amount 268 crore | 24 months | (exact)",
+            html,
+        )
+        self.assertIn("Review reason: missing a valid event-field citation.", html)
 
 
 if __name__ == "__main__":

@@ -51,6 +51,41 @@ class LlamaCppClassificationTests(unittest.TestCase):
 
 
 class OllamaClassificationTests(unittest.TestCase):
+    def test_prompt_teaches_direction_of_work_and_an_unmatched_wording_fallback(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
+        evidence = [{
+            **document, "node_id": "node-1", "label": "Page", "page": 1,
+            "text": "The company placed a purchase order on a supplier.",
+        }]
+        result = {
+            "event": "other", "role": "awards_work", "stage": "not_applicable",
+            "order_amount": None, "amount_qualifier": None, "amount_unit": None,
+            "currency_code": None, "duration_value": None, "duration_unit": None,
+            "currency": None, "unit_price": None, "order_quantity": None,
+            "capacity": None, "contract_period": None,
+            "decision_note": "The company is buying from a supplier.",
+            "evidence": [{
+                "field": "event", "source_node_id": "node-1",
+                "verbatim_quote": "The company placed a purchase order on a supplier.",
+            }],
+        }
+        payload = {"prompt_eval_count": 1, "eval_count": 1}
+        with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
+            classification, "_generate_structured_response",
+            return_value=(json.dumps(result), payload, "test-model"),
+        ) as generate:
+            classification.classify_order_filing(
+                document, evidence, model="test-model", base_url="http://localhost:11434",
+            )
+
+        prompt = generate.call_args_list[0].args[0]
+        self.assertIn("direction of work", prompt)
+        self.assertIn("placed purchase orders on Orion Supplies", prompt)
+        self.assertIn("awarded an LOA to Kestrel Services", prompt)
+        self.assertIn("received a purchase order from Orion Supplies", prompt)
+        self.assertIn("If a differently worded filing does not match these examples", prompt)
+        self.assertIn("if the listed company's role remains unclear", prompt)
+
     def test_qwen_requests_visible_json_and_reports_failed_generation(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1"}
         evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": "Order filing"}]

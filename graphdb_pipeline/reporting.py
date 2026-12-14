@@ -73,6 +73,51 @@ def _citations_html(citations: list[dict[str, Any]]) -> str:
     return f"<ol>{''.join(items)}</ol>"
 
 
+def _numeric_diagnostics_html(diagnostics: dict[str, Any] | None) -> str:
+    if not diagnostics:
+        return ""
+    model_output = diagnostics.get("model_output") or {}
+    postprocessed = diagnostics.get("postprocessed") or {}
+    fields = ("order_amount", "amount_unit", "currency_code", "amount_qualifier", "duration_value", "duration_unit")
+    rows = "".join(
+        f"<tr><th>{_html(field)}</th><td>{_html(model_output.get(field))}</td>"
+        f"<td>{_html(postprocessed.get(field))}</td></tr>"
+        for field in fields
+    )
+    hints = diagnostics.get("regex_hints") or {}
+    attempts = diagnostics.get("attempts") or []
+    attempt_rows = "".join(
+        "<tr>"
+        f"<td>{_html(attempt.get('call_kind'))}</td>"
+        f"<td>{_html((attempt.get('model_output') or {}).get('order_amount'))} / "
+        f"{_html((attempt.get('model_output') or {}).get('duration_value'))} "
+        f"{_html((attempt.get('model_output') or {}).get('duration_unit'))}</td>"
+        f"<td>{_html((attempt.get('postprocessed') or {}).get('order_amount'))} / "
+        f"{_html((attempt.get('postprocessed') or {}).get('value_inr'))} INR; "
+        f"{_html((attempt.get('postprocessed') or {}).get('execution_months'))} months</td>"
+        "</tr>"
+        for attempt in attempts
+    )
+    hint_sections = []
+    for key, label in (("amount", "Amount hints"), ("duration", "Duration hints")):
+        passages = hints.get(key) or []
+        if passages:
+            hint_sections.append(
+                f"<h5>{_html(label)}</h5><ul>" + "".join(f"<li>{_html(passage)}</li>" for passage in passages) + "</ul>"
+            )
+    return (
+        "<h4>Numeric extraction diagnostics</h4>"
+        "<div class='table-scroll'><table><thead><tr><th>Field</th><th>Raw model</th><th>Post-processed</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div>"
+        + (
+            "<h5>Extraction attempts</h5><div class='table-scroll'><table><thead><tr>"
+            "<th>Call</th><th>Raw model amount / duration</th><th>Post-processed amount / INR / months</th>"
+            f"</tr></thead><tbody>{attempt_rows}</tbody></table></div>" if attempt_rows else ""
+        )
+        + ("".join(hint_sections) or "<p>No regex numeric hints were found.</p>")
+    )
+
+
 def _prediction_html(prediction: dict[str, Any]) -> str:
     raw_amount = prediction.get("order_amount")
     if raw_amount is not None:
@@ -127,6 +172,7 @@ def _prediction_html(prediction: dict[str, Any]) -> str:
         f"<tr><th>Evidence volume</th><td>{_html(telemetry.get('initial_evidence_nodes', 0))} nodes / {_html(telemetry.get('initial_evidence_chars', 0))} chars; targeted retrieval {_html(_display_value(telemetry.get('react_retrieval_seconds'), 's'))}</td></tr>"
         f"<tr><th>Decision note</th><td>{_html(prediction.get('decision_note'))}</td></tr>"
         "</tbody></table>"
+        f"{_numeric_diagnostics_html(prediction.get('numeric_diagnostics'))}"
         "<h4>Citations</h4>"
         f"{_citations_html(prediction.get('citations', []))}"
         "<h4>Per-call model telemetry</h4>"

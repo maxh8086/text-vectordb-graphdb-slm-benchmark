@@ -55,6 +55,16 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
                         "currency_code": "USD",
                         "duration_value": 90,
                         "duration_unit": "days",
+                        "numeric_diagnostics": {
+                            "regex_hints": {"amount": ["USD 2 million"], "duration": ["delivery in 90 days"]},
+                            "model_output": {"order_amount": None},
+                            "postprocessed": {"order_amount": 2},
+                            "attempts": [{
+                                "call_kind": "initial_extraction",
+                                "model_output": {"order_amount": None, "duration_value": 90, "duration_unit": "days"},
+                                "postprocessed": {"order_amount": 2, "value_inr": 2_000_000, "execution_months": 3},
+                            }],
+                        },
                         "citations": [{
                             "field": "order_amount",
                             "source_node_id": "page-1",
@@ -92,6 +102,11 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
         self.assertIn("response quality and source evidence are primary", content)
         self.assertIn("initial_extraction", content)
         self.assertIn("USD 2 million", content)
+        self.assertIn("Numeric extraction diagnostics", content)
+        self.assertIn("Raw model", content)
+        self.assertIn("delivery in 90 days", content)
+        self.assertIn("Extraction attempts", content)
+        self.assertIn("initial_extraction", content)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", content)
         self.assertNotIn("<script>alert(1)</script>", content)
         self.assertNotIn("https://", content)

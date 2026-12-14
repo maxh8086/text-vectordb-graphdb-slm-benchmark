@@ -1,5 +1,6 @@
 import unittest
 
+from graphdb_pipeline.evaluation import evaluate_order_predictions
 from graphdb_pipeline.rendering import (
     _render_order_evaluation,
     _render_order_predictions,
@@ -26,16 +27,6 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
             "event_accuracy_pct": None,
             "new_order_value_accuracy_pct": None,
             "new_order_months_accuracy_pct": None,
-            "use_case_rows": 1,
-            "use_case_row_accuracy_pct": 100.0,
-            "incoming_award_precision_pct": 100.0,
-            "incoming_award_recall_pct": 100.0,
-            "incoming_award_f1_pct": 100.0,
-            "source_amount_accuracy_pct": 100.0,
-            "direction_accuracy_pct": 100.0,
-            "stage_accuracy_pct": 100.0,
-            "binding_status_accuracy_pct": 100.0,
-            "conditions_match_pct": 100.0,
             "valid_citations": 0,
             "total_citations": 0,
         }
@@ -53,9 +44,40 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
         })
 
         self.assertIn("<td>not available</td>", html)
-        self.assertIn("Incoming-award recall", html)
-        self.assertIn("Source amount accuracy", html)
-        self.assertIn("Binding-status accuracy", html)
+        self.assertIn("Real-order retention", html)
+        self.assertNotIn("Five largest INR value mismatches", html)
+
+    def test_dashboard_ranks_failure_reasons_and_shows_five_largest_amount_examples(self):
+        gold = []
+        predictions = []
+        manifest = []
+        for index in range(6):
+            seq_id = str(index + 1)
+            symbol = f"CO{index + 1}"
+            gold.append({
+                "split": "testd", "split_code": "d", "seq_id": seq_id, "symbol": symbol,
+                "event": "new_order", "value_inr": 100 * (index + 1),
+                "execution_months": 12,
+            })
+            predictions.append({
+                "seq_id": seq_id, "symbol": symbol, "status": "ok", "event": "new_order",
+                "retention_event": "new_order", "value_inr": 10_000 * (index + 1),
+                "order_amount": 1 * (index + 1), "currency_code": "INR", "amount_unit": "crore",
+                "amount_check": "found", "execution_months": 24 if index < 2 else 12,
+                "decision_note": "Incoming order.", "citations": [],
+            })
+            manifest.append({"seq_id": seq_id, "symbol": symbol, "split": "testd"})
+
+        result = evaluate_order_predictions(gold, predictions, manifest)
+        html = _render_order_evaluation(result)
+
+        self.assertIn("Top common issues", html)
+        self.assertIn("INR order value: <b>6</b> rows", html)
+        self.assertIn("Delivery timeline: <b>2</b> rows", html)
+        self.assertIn("Top 5 real examples: INR value mismatches", html)
+        self.assertEqual(html.count("<td>CO"), 5)
+        self.assertIn("6 INR crore", html)
+        self.assertIn("2 INR crore", html)
 
 
 class OrderPredictionRenderingTests(unittest.TestCase):

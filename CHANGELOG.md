@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### V5 — cross-run benchmark history
+
+- Add a standalone script that regenerates a cumulative HTML summary from saved V5 benchmark JSON files, grouping results by inference model and showing sequential same-model deltas with embedding model and retrieval-method context.
+
+### V5 — amount and duration extraction hints
+
+- Add bounded regex-located money and time-period passages to the model input as verification hints, not labels. The model must confirm the relevant order amount and distinguish delivery/execution time from contract tenure, warranty, or maintenance.
+- Normalize amount punctuation and parse currency separately from denomination, allowing a numeric quote such as `3,26,88,550/-` to combine with a separately cited `Rs.` currency marker before optional INR conversion.
+- Trigger the bounded ReAct search/adjudication when a new-order amount or delivery duration is missing despite relevant numeric hints, when multiple candidates need disambiguation, or when a structured value fails grounding. Save hints plus raw-model and post-processed numeric fields for every extraction attempt in the JSON and HTML reports.
+
+### V5 — explain row-accuracy misses in dashboard
+
+- Add a top-three common-issue breakdown with counts of affected rows (overlap is disclosed) and up to five largest real INR-value mismatch examples, including gold/predicted INR and extracted source amount details. Render these diagnostics only when scored rows fail.
+
+
 ### V5 — default inference regression mitigation
 
 - Restored the `93aeb90` inference prompt, response schema, and event-citation behavior by default after a full-run dashboard showed lower legacy accuracy. The expanded prompt, binding-status fields, and event-quote recovery remain available via `V5_EXPERIMENTAL_AWARD_EXTRACTION=1`. No gold labels, scoring rules, or stored scores changed.

@@ -1,5 +1,6 @@
 """HTML cards and tables for progress, traces and comparisons."""
 
+from collections import Counter
 from typing import Any
 
 from html import escape
@@ -9,6 +10,36 @@ from graphdb_pipeline import config
 
 def _format_optional(value: Any, format_spec: str) -> str:
     return "not available" if value is None else format(value, format_spec)
+
+
+def _top_failure_reasons(rows: list[dict[str, Any]], use_case_profile: bool) -> list[tuple[str, int]]:
+    counts = Counter()
+    for row in rows:
+        is_failed = row.get("use_case_row_correct") if use_case_profile else row.get("row_correct")
+        if is_failed:
+            continue
+        if row.get("status") not in {"ok", "needs_review"}:
+            counts["Processing / extraction failure"] += 1
+            continue
+        if not row.get("event_correct"):
+            counts["Event classification"] += 1
+        if use_case_profile:
+            if row.get("direction_correct") is False:
+                counts["Listed-company role / direction"] += 1
+            if row.get("stage_correct") is False:
+                counts["Award milestone"] += 1
+            if row.get("binding_status_correct") is False:
+                counts["Binding status"] += 1
+            if row.get("source_amount_correct") is False:
+                counts["Source amount, currency, scale or qualifier"] += 1
+            if row.get("months_correct") is False:
+                counts["Delivery timeline"] += 1
+        else:
+            if row.get("value_correct") is False:
+                counts["INR order value"] += 1
+            if row.get("months_correct") is False:
+                counts["Delivery timeline"] += 1
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]
 
 
 def _render_order_evaluation(result: dict[str, Any]) -> str:
@@ -80,6 +111,55 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         row for row in rows
         if not (row.get("use_case_row_correct") if row.get("use_case_scored") else row["row_correct"])
     ]
+    top_reasons = _top_failure_reasons(rows, use_case_profile)
+    top_reasons_html = (
+        "<section><h3>Top common issues</h3><ol>"
+        + "".join(f"<li>{escape(reason)}: <b>{count}</b> rows</li>" for reason, count in top_reasons)
+        + "</ol><small>Reasons are counted independently, so one failed filing may appear under multiple reasons.</small></section>"
+        if failures and top_reasons else ""
+    )
+
+    value_mismatches = [
+        row for row in rows if row.get("value_correct") is False
+    ]
+    def mismatch_impact(row):
+        gold_value = row.get("gold_value_inr")
+        predicted_value = row.get("predicted_value_inr")
+        if isinstance(gold_value, (int, float)) and isinstance(predicted_value, (int, float)):
+            return abs(gold_value - predicted_value)
+        return 0
+
+    top_value_examples = sorted(
+        value_mismatches,
+        key=lambda row: (row.get("predicted_value_inr") is None, mismatch_impact(row)),
+        reverse=True,
+    )[:5]
+    top_value_examples_html = ""
+    if top_value_examples:
+        example_rows = []
+        for row in top_value_examples:
+            predicted_source = " ".join(
+                str(value) for value in (
+                    row.get("predicted_source_amount"), row.get("predicted_source_currency"),
+                    row.get("predicted_source_scale"),
+                ) if value is not None
+            ) or "not extracted"
+            example_rows.append(
+                "<tr>"
+                f"<td>{escape(str(row['symbol']))}</td>"
+                f"<td>{escape(str(row['gold_value_inr']))}</td>"
+                f"<td>{escape(str(row['predicted_value_inr']))}</td>"
+                f"<td>{escape(predicted_source)}</td>"
+                f"<td>{escape(str(row.get('predicted_amount_check') or 'not available'))}</td>"
+                "</tr>"
+            )
+        top_value_examples_html = (
+            "<section><h3>Top 5 real examples: INR value mismatches</h3>"
+            "<p>Missing predicted INR values appear first; the remaining examples are ordered by absolute gold-to-prediction gap. Source amount is shown to help diagnose scale/extraction issues; it is not itself gold-validated.</p>"
+            "<table style='border-collapse:collapse;width:100%'><thead><tr>"
+            "<th>Filing</th><th>Gold INR</th><th>Predicted INR</th><th>Extracted source amount</th><th>Amount check</th>"
+            f"</tr></thead><tbody>{''.join(example_rows)}</tbody></table></section>"
+        )
 
     def use_case_trace(row):
         if not row.get("use_case_scored"):
@@ -197,6 +277,7 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         "The INR-value metric remains historical and does not establish whether source currency, scale, or qualifier were captured. "
         "Use-case amount scoring compares the source number/currency/scale/qualifier with no INR conversion and no amount-citation gate. "
         "Quote validity is a diagnostic, not task accuracy or retrieval recall.</p>"
+        + top_reasons_html + top_value_examples_html
         + glossary + f"<h3>Filings the method got wrong ({len(failures)})</h3>{failure_details}</section>"
     )
 

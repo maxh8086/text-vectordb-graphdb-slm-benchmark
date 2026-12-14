@@ -150,14 +150,44 @@ def convert_amount_to_inr(amount: Any, unit: str | None, currency_code: str | No
 
 
 
-def convert_duration_to_months(value: Any, unit: str | None) -> float | None:
-    """Convert a stated execution period to months (years*12, weeks*7/30, days/30)."""
+def convert_duration_to_months(value: Any, unit: str | None) -> int | float | None:
+    """Convert execution time to months, retaining up to two decimal places."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         return None
     factor = _DURATION_MONTHS.get((unit or "").strip().lower())
     if factor is None:
         return None
-    return round(value * factor, 2)
+    months = round(value * factor, 2)
+    return int(months) if months.is_integer() else months
+
+
+def normalize_contract_period(period: str | None) -> str | None:
+    """Standardize simple tenures without converting units or collapsing multiple terms."""
+    if period is None or period.strip().casefold() in {"", "none", "null", "n/a"}:
+        return None
+    words = {word: str(number) for number, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()
+    )}
+    match = re.fullmatch(
+        r"(\d+(?:\.\d+)?|[a-z]+)(?:\s*\((\d+(?:\.\d+)?|[a-z]+)\))?"
+        r"(?:\s*-\s*|\s+)(?:calendar\s+)?(day|week|month|year)s?(?:\s+term)?",
+        period.strip().casefold(),
+    )
+    if not match:
+        return period.strip()
+    number, repeated, unit = match.groups()
+    number = words.get(number, number)
+    if not number[0].isdigit():
+        return period.strip()
+    amount = Decimal(number)
+    if repeated:
+        repeated = words.get(repeated, repeated)
+        if not repeated[0].isdigit() or Decimal(repeated) != amount:
+            return period.strip()
+    formatted = format(amount, "f")
+    if "." in formatted:
+        formatted = formatted.rstrip("0").rstrip(".")
+    return f"{formatted} {unit if amount == 1 else unit + 's'}"
 
 
 
@@ -316,7 +346,11 @@ def _generate_structured_response(
         "stream": False,
         "keep_alive": OLLAMA_KEEP_ALIVE,
         "format": "json" if is_custom_hf_gemma4 else response_schema,
-        "options": {"temperature": 0, "num_ctx": effective_num_ctx, "num_predict": 1200},
+        "options": {
+            "temperature": 0,
+            "num_ctx": effective_num_ctx,
+            "num_predict": getattr(config, "MAX_GENERATION_TOKENS", 2400),
+        },
         "messages": [
             {
                 "role": "system",
@@ -365,6 +399,9 @@ def _classify_once(
         model = config.OLLAMA_MODEL
     if base_url is None:
         base_url = config.OLLAMA_BASE_URL
+    evidence = _limit_evidence_chars(
+        evidence, getattr(config, "MAX_EVIDENCE_CHARS_PER_CALL", 18000)
+    )
     if not evidence:
         raise ValueError(f"No filing evidence retrieved for {document['symbol']} {document['seq_id']}")
 
@@ -418,7 +455,10 @@ def _classify_once(
     }
     system_prompt = (
         "Classify one exchange filing for the listed company named in the input. Use only the "
-        "supplied passages and return only the requested JSON. event=new_order when the company "
+                "supplied passages and return only the requested JSON. Keep decision_note to one concise "
+                "factual sentence of at most 20 words; do not include chain-of-thought or analysis. Return "
+                "the required event citation and at most three additional field-specific citations. "
+                "event=new_order when the company "
         "receives/is awarded an order or contract, including L1/lowest-bidder, empanelment, and "
         "PPA cases; use stage to show award maturity. For a new_order, use other if its maturity does not fit a listed stage; use not_applicable only for non-orders. Use results_or_order_book for a results "
         "release or periodic order-book update; use other for buyer/awarder transactions, partner "
@@ -682,7 +722,7 @@ def _classify_once(
         "unit_price": result["unit_price"],
         "order_quantity": result["order_quantity"],
         "capacity": result["capacity"],
-        "contract_period": result["contract_period"],
+        "contract_period": normalize_contract_period(result["contract_period"]),
         "decision_note": result["decision_note"],
         "citations": citations,
         "telemetry": {
@@ -913,6 +953,29 @@ def _merge_evidence(
     return merged
 
 
+def _limit_evidence_chars(
+    evidence: list[dict[str, Any]], max_chars: int | None
+) -> list[dict[str, Any]]:
+    """Keep prompt evidence within a character budget while covering early passages."""
+    if max_chars is None or max_chars <= 0:
+        return evidence
+    passages = [row for row in evidence if str(row.get("text") or "")]
+    if not passages:
+        return []
+    remaining = max_chars
+    passage_count = min(len(passages), 32)
+    passage_limit = max(1, (max_chars + passage_count - 1) // passage_count)
+    limited = []
+    for row in passages[:passage_count]:
+        if remaining <= 0:
+            break
+        text = str(row.get("text") or "")
+        snippet = text[:min(len(text), passage_limit, remaining)]
+        if snippet:
+            limited.append({**row, "text": snippet})
+            remaining -= len(snippet)
+    return limited
+
 
 def classify_order_filing(
     document: dict[str, str],
@@ -948,15 +1011,19 @@ def classify_order_filing(
     react_evidence_nodes = 0
     react_evidence_chars = 0
     react_added_nodes = 0
-    try:
-        attempted_calls += 1
-        second = _classify_once(
-            document, evidence, model=model, base_url=base_url, num_ctx=num_ctx,
-            prompt_mode="independent", telemetry_records=model_response_records,
-        )
-        candidates.append(second)
-    except (ValueError, json.JSONDecodeError, requests.RequestException, RuntimeError) as exc:
-        ensemble_error = f"{type(exc).__name__}: {exc}"
+    extraction_passes = min(
+        2, max(1, int(getattr(config, "ENSEMBLE_EXTRACTION_PASSES", 1)))
+    )
+    if extraction_passes > 1:
+        try:
+            attempted_calls += 1
+            second = _classify_once(
+                document, evidence, model=model, base_url=base_url, num_ctx=num_ctx,
+                prompt_mode="independent", telemetry_records=model_response_records,
+            )
+            candidates.append(second)
+        except (ValueError, json.JSONDecodeError, requests.RequestException, RuntimeError) as exc:
+            ensemble_error = f"{type(exc).__name__}: {exc}"
 
     conflicts = _field_conflicts(candidates)
     event_quote_missing = any(
@@ -1041,6 +1108,7 @@ def classify_order_filing(
     valid_cited_fields = {
         row.get("field") for row in best["citations"] if row.get("field") and row.get("valid")
     }
+    initial_response = model_response_records[0] if model_response_records else {}
     telemetry.update(
         citations_valid=sum(row["valid"] for row in best["citations"]),
         citations_invalid=len(_invalid_citations(best)),
@@ -1080,8 +1148,10 @@ def classify_order_filing(
         react_evidence_chars=react_evidence_chars,
         react_added_nodes=react_added_nodes,
         adjudication_calls=int(len(candidates) > 2),
-        initial_evidence_nodes=len(evidence),
-        initial_evidence_chars=sum(len(str(row.get("text") or "")) for row in evidence),
+        initial_evidence_nodes=initial_response.get("evidence_nodes", len(evidence)),
+        initial_evidence_chars=initial_response.get(
+            "evidence_chars", sum(len(str(row.get("text") or "")) for row in evidence)
+        ),
         conflicting_fields=conflicts,
         verification_error=ensemble_error,
         react_error=react_error,

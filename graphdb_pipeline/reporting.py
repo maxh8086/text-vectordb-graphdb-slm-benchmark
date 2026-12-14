@@ -210,9 +210,10 @@ def write_benchmark_html_report(
                 )
             values.append(f"<td>{_html(shown)}</td>")
         field_rows.append(f"<tr><th>{_html(field)}</th>{''.join(values)}</tr>")
+    field_body = ''.join(field_rows) or '<tr><td colspan="4">No extra-field labels were scored.</td></tr>'
     field_table = (
         "<table><thead><tr><th>Gold-labelled field</th>" + headers + "</tr></thead>"
-        f"<tbody>{''.join(field_rows) if field_rows else '<tr><td colspan=\"4\">No extra-field labels were scored.</td></tr>'}</tbody></table>"
+        f"<tbody>{field_body}</tbody></table>"
     )
 
     environment = report.get("environment", {})

@@ -1,9 +1,31 @@
 import unittest
 
-from graphdb_pipeline.evaluation import _optional_number, evaluate_order_predictions
+from graphdb_pipeline.classification import convert_duration_to_months
+from graphdb_pipeline.evaluation import _optional_number, evaluate_order_predictions, score_extra_fields
 
 
 class EvaluationMetricsTests(unittest.TestCase):
+    def test_execution_months_keep_fractional_values_without_trailing_zero(self):
+        whole = convert_duration_to_months(90, "days")
+        self.assertIs(type(whole), int)
+        self.assertEqual(whole, 3)
+        self.assertEqual(convert_duration_to_months(8, "weeks"), 1.87)
+        self.assertEqual(convert_duration_to_months(15, "days"), 0.5)
+
+    def test_contract_period_scoring_normalizes_format_without_merging_tenures(self):
+        for predicted, gold, correct in [
+            ("Ten (10) years", "10 years", 1),
+            ("03.50 Years", "3.5 years", 1),
+            ("15 years", "5 years", 0),
+            ("10 years", "03 years warranty followed by 07 years CAMC", 0),
+            (None, "none", 1),
+        ]:
+            with self.subTest(predicted=predicted, gold=gold):
+                scores = score_extra_fields(
+                    [{"seq_id": "1", "contract_period": predicted}],
+                    {"1": {"contract_period": gold}},
+                )
+                self.assertEqual(scores["contract_period"]["correct"], correct)
     def test_gold_numbers_use_integers_for_whole_amounts_and_floats_for_decimals(self):
         whole = _optional_number("871000000", "value_inr", "one")
         decimal = _optional_number("7.49", "value_inr", "two")

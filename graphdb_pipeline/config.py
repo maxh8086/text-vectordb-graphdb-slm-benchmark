@@ -1,4 +1,6 @@
 """Input values the notebook assigns before it calls the pipeline modules."""
+import os
+
 CORPUS_DIR = None
 PAGE_IMAGE_DIR = None
 EFFICIENCY_ACCURACY_TOLERANCE_PP = None
@@ -15,6 +17,9 @@ TRANSFORMERS_MODEL_ID = "google/gemma-4-E4B-it"
 TRANSFORMERS_EMBEDDING_MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
 TRANSFORMERS_EMBEDDING_DEVICE = None
 RETRIEVAL_NUM_CTX = 32768
+ENSEMBLE_EXTRACTION_PASSES = int(os.environ.get("V5_ENSEMBLE_EXTRACTION_PASSES", "1"))
+MAX_EVIDENCE_CHARS_PER_CALL = int(os.environ.get("V5_MAX_EVIDENCE_CHARS_PER_CALL", "18000"))
+MAX_GENERATION_TOKENS = int(os.environ.get("V5_MAX_GENERATION_TOKENS", "2400"))
 MODEL_CACHE_DIR = None
 LOAD_MODEL_IN_4BIT = True
 PLAIN_OVERFLOW_FRACTION = None

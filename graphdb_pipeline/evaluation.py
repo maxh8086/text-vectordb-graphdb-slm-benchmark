@@ -6,7 +6,7 @@ from typing import Any
 import csv
 import math
 
-from graphdb_pipeline.classification import ORDER_EVENTS
+from graphdb_pipeline.classification import ORDER_EVENTS, normalize_contract_period
 
 
 EXPECTED_SCORED_ROWS_BY_SPLIT = {"d": 49, "e": 50, "f": 50}
@@ -367,9 +367,14 @@ def score_extra_fields(predictions: list[dict[str, Any]], labels: dict[str, dict
     scores = {}
     for field in EXTRA_FIELDS:
         labelled = [(seq_id, fields[field]) for seq_id, fields in labels.items() if field in fields]
-        correct = sum(
-            _label_matches((by_id.get(seq_id) or {}).get(field), label) for seq_id, label in labelled
-        )
+        correct = 0
+        for seq_id, label in labelled:
+            predicted = (by_id.get(seq_id) or {}).get(field)
+            if field == "contract_period":
+                matched = _field_text(normalize_contract_period(predicted)) == _field_text(normalize_contract_period(label))
+            else:
+                matched = _label_matches(predicted, label)
+            correct += matched
         scores[field] = {
             "labelled": len(labelled),
             "correct": correct,

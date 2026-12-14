@@ -186,7 +186,9 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             f"valid/invalid citations: {int(telemetry.get('citations_valid', 0) or 0)} / "
             f"{int(telemetry.get('citations_invalid', 0) or 0)}; "
             f"targeted searches: {int(telemetry.get('react_searches', 0) or 0)} "
-            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passages).</p>"
+            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passage"
+            f"{'s' if int(telemetry.get('react_evidence_nodes', 0) or 0) != 1 else ''}, "
+            f"{int(telemetry.get('react_evidence_chars', 0) or 0):,} chars).</p>"
         )
         ensemble_note = (
             f"<p>Ensemble fields needing review: {escape(', '.join(row.get('conflicting_fields', [])))}</p>"
@@ -203,6 +205,7 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             f"<span style='color:{status_color}'>{escape(status)}</span> â€” "
             f"{escape(str(row.get('event')))} | {_amount_trace_label(row)} | "
             f"{escape(str(row.get('execution_months')))} months"
+            f"{_contract_trace_labels(row)}"
             f"{_amount_qualifier_trace_label(row)}</summary>"
             f"<p>{escape(str(row.get('decision_note', row.get('error',''))))}</p>{warning_html}"
             f"{event_review_note}{ensemble_note}{model_usage}"
@@ -251,6 +254,16 @@ def _amount_qualifier_trace_label(row: dict[str, Any]) -> str:
     return f" | ({escape(qualifier.replace('_', ' '))})" if qualifier else ""
 
 
+def _contract_trace_labels(row: dict[str, Any]) -> str:
+    labels = [("contract period", row.get("contract_period") or "not stated")]
+    labels.extend(
+        (label, row[field])
+        for field, label in (("capacity", "capacity"), ("order_quantity", "order quantity"))
+        if row.get(field) is not None
+    )
+    return "".join(f" | {label}: {escape(str(value))}" for label, value in labels)
+
+
 def _reported_extra_fields(row: dict[str, Any]) -> str:
     fields = ("capacity", "currency", "unit_price", "order_quantity", "contract_period")
     return " | ".join(f"{field}: {row[field]}" for field in fields if row.get(field) is not None)
@@ -286,7 +299,9 @@ def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
             f"valid/invalid citations: {int(telemetry.get('citations_valid', 0) or 0)} / "
             f"{int(telemetry.get('citations_invalid', 0) or 0)}; "
             f"targeted searches: {int(telemetry.get('react_searches', 0) or 0)} "
-            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passages).</p>"
+            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passage"
+            f"{'s' if int(telemetry.get('react_evidence_nodes', 0) or 0) != 1 else ''}, "
+            f"{int(telemetry.get('react_evidence_chars', 0) or 0):,} chars).</p>"
         )
         conflicts = (
             f"<p>Ensemble fields needing review: {escape(', '.join(row.get('conflicting_fields', [])))}</p>"
@@ -301,6 +316,7 @@ def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
             f"<summary>{escape(row.get('symbol', '?'))} ({escape(row.get('seq_id', '?'))}) - "
             f"{escape(row.get('status', 'unknown'))} | {escape(str(row.get('event')))} | "
             f"{_amount_trace_label(row)} | {escape(str(row.get('execution_months')))} months"
+            f"{_contract_trace_labels(row)}"
             f"{_amount_qualifier_trace_label(row)}</summary>"
             f"<p>{detail}</p>{event_review_note}{conflicts}{usage}"
             f"<p>{escape(_reported_extra_fields(row))}</p><ol>{citations}</ol></details>"

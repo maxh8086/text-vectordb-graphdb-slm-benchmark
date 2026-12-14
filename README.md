@@ -1,31 +1,65 @@
 # Text, Vector DB, and Graph DB Benchmark for SLMs
 
-Compare plain-text, vector-retrieval, and graph-retrieval approaches for classifying exchange filings and extracting order details. Ollama runs the selected Q4_K_M GGUF generation model; cached Sentence Transformers provide embeddings, while Chroma and Kùzu provide the retrieval stores.
+## Executive summary
 
-## Executive summary: what we learned and how to improve answers
+**Did the listed company win work, how much was it worth, and when must it finish?** We tested three ways to give a small language model the information it needs to answer those questions. Plain text gives it the whole filing. Vector search selects passages with similar meaning. Graph search uses keywords and the filing’s structure to find relevant sections and table rows.
 
-The goal is not just to find a sentence that sounds like an order. The system must identify who receives the work, extract the right amount and timeline, and support each answer with the filing. Our early runs showed that errors can come from three places: the model can misunderstand the filing, the scoring code can mishandle an otherwise correct number, and the answer key can itself be ambiguous. Improving prompts alone will not fix all three.
+**Graph search got four more filings fully right than either alternative** in the saved 25-filing Gemma run. The clearest difference was delivery time. Graph and plain text tied on identifying the event and matching the amount, but graph matched all 21 execution periods in the answer key, compared with 17 for plain text. Graph also made more follow-up searches.
 
-The first 25-filing diagnostic favored graph retrieval: combined row accuracy was 88% for graph versus 64% for plain text, and execution-month accuracy was 100% versus 76.2%. This is an encouraging signal, not a final benchmark result: 25 filings is only a small part of the 150-file corpus, and these figures are not results for the newer Qwen or LFM notebooks. A full, consistently configured run is still needed before deciding which method or model is better.
+### Which models are we comparing, and why?
+
+We plan to run **three model families in four configurations**. Each configuration answers the same business questions three ways: reading the whole filing, searching by meaning (Vector DB), and searching by keyword and document structure (Graph DB). That gives us **12 comparisons**. The Gemma figures below are preliminary; the [final results table](#final-results-and-observations) is reserved for full runs.
+
+| Model configuration | What we want to learn |
+|---|---|
+| Gemma 4 E4B with drafting | Our starting point. Does the advantage we saw for graph search on a small sample hold across the full corpus? |
+| Qwen 3.5 9B without drafting | How accurately does Qwen identify incoming orders, amounts and delivery periods with each source of evidence? |
+| Qwen 3.5 9B with drafting | Can the same Qwen model finish faster without losing accuracy or increasing the need for human review? |
+| LFM3-Omni 2B | Can a smaller model meet the same quality targets with less memory? Does selecting passages help it more than reading the full filing? |
+
+With **drafting**, a smaller model proposes text that the main model checks before accepting it. This is a speed experiment, not a second opinion on the filing. Compare the two Qwen runs with the same main model and settings to isolate drafting. All four configurations receive text, including text read from scanned pages, not the original page images.
+
+### What changed in the results?
+
+| Saved Gemma run, 13 Dec 2026 | Plain text | Vector search | Graph search |
+|---|---:|---:|---:|
+| Fully correct filings | 18/25 (72%) | 18/25 (72%) | 22/25 (88%) |
+| Correct event | 24/25 | 22/25 | 24/25 |
+| Amount matched the answer key | 19/21 | 18/21 | 19/21 |
+| Execution time matched the answer key | 17/21 | 19/21 | 21/21 |
+| Follow-up searches | 10 | 7 | 16 |
+
+The answer key identifies 21 of the 25 filings as new orders. For those 21, a fully correct answer must match the event, amount and execution time, including when a value is absent. For the other four, only the event counts.
+
+An earlier 25-filing check recorded **64%** fully correct for plain text and **88%** for graph. In the saved run, plain text scored **72%** (up 8 percentage points) and graph stayed at **88%**. Plain-text execution-time accuracy went from 76.2% to 81.0%. These are observations from small runs, not a controlled test of individual prompt changes. To measure the effect of any one change, rerun the same filings with the same model and settings, switching only that change on and off. The full benchmark has 150 filings, 149 eligible for scoring.
+
+### Why a correct number could look wrong
 
 One important numeric mismatch was a representation problem, not a difference in amount. `87.10` in the filing or gold key and `87.1` in model output are the same numeric value; likewise, `07.49` and `7.49` are equal. The earlier text-oriented number check treated some spellings as different and could reject evidence or leave INR conversion empty. The fix compares values with decimal arithmetic, treats whole amounts as integers, keeps fractional amounts numeric, and uses two decimal places only for display. This must not erase the original quote, currency, unit, or qualifier. A different issue remains when the model fails to fill an amount even though the filing evidence contains it; this was observed in REPL, DIFFNKG, and SAATVIKGL examples. Numeric normalization fixes the comparison bug, but field-specific extraction and regression tests are needed to prevent omissions.
 
 We also found answer-quality issues beyond numbers: event direction can be reversed when a company buys from a supplier or awards work to a contractor. In the examples reviewed, GLOBAL was buying from a supplier and SEAMECLTD was awarding work to a contractor—neither should be labeled as the listed company receiving a new order. A prediction could also be marked `needs_review` because its supporting quote was attached to the wrong field. Some gold labels need source review too: TEXRAIL's maintenance term may have been confused with execution duration, and JASH's order-book value may not be the value of a newly awarded order. Check these cases against the original filing before changing the prompt or blaming the model.
 
-The practical improvement order is: **(1)** audit the gold labels against the filing and record exact evidence, actor/role, amount, currency/unit/qualifier, and time meaning; **(2)** require separate structured fields and a source quote for each critical field; **(3)** validate numeric values semantically (not by printed spelling) while checking currency, scale, and qualifier independently; **(4)** turn every observed failure into a small regression case; and **(5)** compare methods on the same filings, model, prompt, context, and scoring rules, then run the full corpus. Small samples help find bugs; they do not establish final accuracy.
+## How we changed the prompts
 
-## Method and prompt changes made to improve answers
+### 1. Chain-of-thought prompting: make the decision easier to check
 
-The V5 comparison changes both how evidence is checked and what the model is asked to return. These changes are shared by the plain-text, vector, and graph paths; each path supplies its own evidence, while classification and scoring use the same rules.
+Chain-of-thought prompting breaks a difficult question into smaller decisions. In V5, we made those decisions visible as separate answers rather than asking for a longer explanation. We also ask the model to read the same evidence a second time independently. The second prompt highlights three common mistakes: confusing the buyer with the supplier, losing a qualification on the amount, and treating a maintenance term as a delivery deadline.
 
-**Method changes**
+**Example:** Compare “Nivara placed an order with Orion” with “Nivara received an order from Orion.” Both contain the word *order*. The revised prompt asks which company will do the work. In the first sentence Nivara is buying; only the second reports a win for Nivara. Recording the company’s role separately makes a reversed decision easier to spot. The short explanation in the report is not a transcript of the model’s private reasoning.
 
-- Each filing gets two independent structured extractions from the same method-specific evidence. The second pass is told to derive fields afresh, paying extra attention to company role, amount/qualifier, and execution time versus contract tenure.
-- If the extractions disagree, a required event quote is missing, or a citation is invalid, the pipeline plans one bounded, targeted evidence search and asks for one final evidence-based adjudication. It preserves the earlier candidates and records the extra model calls and retrieved passages, so the extra work is visible in the report.
-- A structured prediction marked `needs_review` because its event citation needs a human check is still scored on its extracted fields; technical failures remain misses. Review rate and accuracy are reported separately. This avoids turning a citation-review flag into an automatic extraction failure.
-- Amount validation compares numeric values rather than printed spellings. Grouping separators and leading/trailing zeroes are normalized for the comparison (`87.10` equals `87.1`; `07.49` equals `7.49`), but a genuinely different value such as `87.11` does not. Whole amounts are represented as integers and fractional amounts remain numeric; two-decimal formatting is for display only. The source quote is retained for audit.
+### 2. Grounding: show where the answer came from
 
-**Prompt changes**
+Grounding means tying a claim to evidence in the filing. We ask for an exact quote supporting the event and check it against the cited passage. Previously, a useful quote could appear only beside the general explanation. The revised prompt tells the model to attach it directly to the event. If that evidence is missing, the report flags the answer for review and still scores the fields it returned.
+
+**Example:** “Estimated contract value exceeding ₹240 crore” supports a **lower bound**, not an exact price. The revised prompt separates the number (`240`), currency (`INR`), scale (`crore`) and meaning (`more than`). A reviewer can now see whether the model dropped “exceeding.” Matching a quote proves the words are there; it does not prove the model understood them.
+
+### 3. ReAct: look again when the answers disagree
+
+ReAct stands for **reason and act**. Here the action is a targeted search within the same filing. If the two readings disagree, the event lacks a supporting quote, or a citation fails validation, the model identifies what needs checking and suggests search terms. The system searches once, then asks the model to resolve disputed facts using the original and newly found passages. It compares the candidate answers rather than automatically accepting the last one.
+
+**Example:** One reading reports 18 months and another reports five years. A search for “completion” and “maintenance” might find “complete within 18 months and maintain for five years after completion.” The follow-up prompt asks for **18 months to finish** and **five years of maintenance**. If the filing only mentions maintenance, the model should leave execution time blank. This gives it a chance to recover missing context, at the cost of extra calls. The search counts above measure that work, not how many answers it fixed.
+
+### Other rules we added to the prompts
 
 - **Decide who is acting before labeling an order.** The prompt separates `role` (`receives_work`, `awards_work`, or `neither`) from `event`. It tells the model not to rely on words such as “order,” “purchase order,” or “LOA”: a listed company buying from a supplier or awarding work to a contractor is not receiving a new order. A result/order-book update, an incoming award, and an earlier award's progress are also distinguished. Contrasting examples teach the direction-of-work rule.
 - **Extract an explicitly reported amount independently of event classification.** An amount can still be recorded for a buyer-side contract or earlier award, but must not be replaced by revenue, capacity, budget, aggregate order-book value, or another unrelated figure. The model is instructed not to convert currencies, multiply units, round, or invent a total; conversion is code-side.
@@ -57,7 +91,7 @@ All three paths label the reported order value as `exact` (stated without qualif
 
 ## V5 local benchmark
 
-Four V5 local notebooks use the same shared extraction, evaluation, and reporting code: [Gemma 4 E4B draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_local.ipynb), [Qwen 3.5 9B Q4_K_M without draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_qwen.ipynb), [Qwen 3.5 with draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_qwen_draft.ipynb), and [LFM3-Omni-2B Q4_K_M](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_lfm3_omni.ipynb). All four use Ollama; each notebook has a model-specific default tag and supports `OLLAMA_MODEL` override. The installed Qwen draft tag `qwen35-9b-q8-draft-f27n50:latest` already includes a `DRAFT` directive in its Modelfile (`ollama show --modelfile qwen35-9b-q8-draft-f27n50:latest`), so no separate Modelfile creation is needed for this installation. Open the selected notebook from this checkout in VS Code, use the `GraphDB venv` Python kernel, and ensure Ollama is running. All four use CPU OCR and embeddings, one model request at a time, and a shared 32,768-token context by default (`V5_NUM_CTX` overrides it). Both `SAMPLE_SIZE` and `MAX_FILINGS_TO_RUN` default to `None` in each notebook, which selects the full loaded corpus. For a safe initial smoke test, set both run limits to a small value such as `2`; restore both to `None` for the full run. Every method runs an independent extraction and verification prompt; disagreements or invalid evidence trigger one bounded ReAct search and adjudication pass. Per-filing and aggregate results report response time, prompt/generation tokens and throughput, model-call counts, evidence volume/citations, retrieval timings, and quality metrics. Per-method Python/inference-server RAM and CPU, plus system GPU utilization/memory, are sampled when supported; unavailable metrics are reported explicitly. Run the final notebook cell to save predictions, citations, evaluation, telemetry, run configuration, and preprocessing/index timings to a timestamped JSON file under `data/v5_local/results/` and an independent HTML comparison under `data/v5_local/reports/`. The HTML filename identifies the Text/Vector/Graph comparison, notebook version, UTC timestamp, and run ID; it is written as a file, not embedded into notebook output. Data generated by the run stays in `data/v5_local/`, separate from V4.
+Four V5 local notebooks use the same shared extraction, evaluation, and reporting code: [Gemma 4 E4B draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_local.ipynb), [Qwen 3.5 9B Q4_K_M without draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_qwen.ipynb), [Qwen 3.5 with draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_qwen_draft.ipynb), and [LFM3-Omni-2B Q4_K_M](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_lfm3_omni.ipynb). All four use Ollama; each notebook has a model-specific default tag and supports `OLLAMA_MODEL` override. The installed Qwen draft tag `qwen35-9b-q8-draft-f27n50:latest` already includes a `DRAFT` directive in its Modelfile (`ollama show --modelfile qwen35-9b-q8-draft-f27n50:latest`), so no separate Modelfile creation is needed for this installation. Open the selected notebook from this checkout in VS Code, use the `GraphDB venv` Python kernel, and ensure Ollama is running. All four use CPU OCR and embeddings, one model request at a time, and a shared 32,768-token context by default (`V5_NUM_CTX` overrides it). Both `SAMPLE_SIZE` and `MAX_FILINGS_TO_RUN` default to `None` in each notebook, which selects the full loaded corpus. For a safe initial smoke test, set both run limits to a small value such as `2`; restore both to `None` for the full run. Each filing defaults to one extraction pass; set `V5_ENSEMBLE_EXTRACTION_PASSES=2` before starting the kernel to add a second independent verification pass. Evidence sent to each model call is capped at 18,000 characters by default and spread across up to 32 passages; set `V5_MAX_EVIDENCE_CHARS_PER_CALL` before starting the kernel to adjust the budget or `0` to disable it. Ollama generation is capped at 2,400 tokens by default (`V5_MAX_GENERATION_TOKENS` overrides it); concise decision notes and a small citation limit help avoid truncated JSON. Conflicts or invalid evidence can still trigger one bounded ReAct search and adjudication pass, so the default is at most three model calls per filing instead of four. The character budget is an approximation of tokens; increasing generation tokens addresses output truncation, not an oversized input prompt. Per-filing and aggregate results report response time, prompt/generation tokens and throughput, model-call counts, evidence volume/citations, retrieval timings, and quality metrics. Per-method Python/inference-server RAM and CPU, plus system GPU utilization/memory, are sampled when supported; unavailable metrics are reported explicitly. Run the final notebook cell to save predictions, citations, evaluation, telemetry, run configuration, and preprocessing/index timings to a timestamped JSON file under `data/v5_local/results/` and an independent HTML comparison under `data/v5_local/reports/`. The HTML filename identifies the Text/Vector/Graph comparison, notebook version, UTC timestamp, and run ID; it is written as a file, not embedded into notebook output. Data generated by the run stays in `data/v5_local/`, separate from V4.
 
 Check ingestion errors and `context_overflow` before comparing scores. `V5_NUM_CTX` overrides the context for all methods; raising it increases memory use.
 
@@ -100,3 +134,45 @@ Use a Python environment with the dependencies listed by the notebook setup cell
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## Final results and observations
+
+**Status: Full results pending.** A dash means not yet reported, not zero. Keep partial runs in the executive summary. Fill in a row only after accounting for all 150 filings and scoring the 149 eligible cases against the same answer key.
+
+**Run record:** Dates and report IDs: — · Hardware: — · Model tags and drafting settings: — · Prompt/code version: — · Context limit: — · Corpus and answer-key versions: — · Exceptions or failed filings: —
+
+### Which combinations met the quality targets?
+
+The targets are **at least 95% fully correct filings** and **at least 98% of real orders retained**. Report percentages for accuracy, retention and review. Score amount and execution time only on orders in the answer key. Use the same timing and memory measurement for every row.
+
+| Model | Evidence | Fully correct | Orders retained | Event correct | Amount correct | Execution time correct | Needs review | Seconds/filing | Peak GPU memory (GiB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Gemma 4 E4B draft | Plain text | — | — | — | — | — | — | — | — |
+| Gemma 4 E4B draft | Vector DB | — | — | — | — | — | — | — | — |
+| Gemma 4 E4B draft | Graph DB | — | — | — | — | — | — | — | — |
+| Qwen 3.5 9B | Plain text | — | — | — | — | — | — | — | — |
+| Qwen 3.5 9B | Vector DB | — | — | — | — | — | — | — | — |
+| Qwen 3.5 9B | Graph DB | — | — | — | — | — | — | — | — |
+| Qwen 3.5 9B draft | Plain text | — | — | — | — | — | — | — | — |
+| Qwen 3.5 9B draft | Vector DB | — | — | — | — | — | — | — | — |
+| Qwen 3.5 9B draft | Graph DB | — | — | — | — | — | — | — | — |
+| LFM3-Omni 2B | Plain text | — | — | — | — | — | — | — | — |
+| LFM3-Omni 2B | Vector DB | — | — | — | — | — | — | — | — |
+| LFM3-Omni 2B | Graph DB | — | — | — | — | — | — | — | — |
+
+### What explained the differences?
+
+| Question | Observation to record | Finding and supporting filing or report ID |
+|---|---|---|
+| Did retrieval help? | For each model, compare Vector DB and Graph DB with plain text. Count filings corrected and newly missed, and show which passage made the difference. | — |
+| Did drafting help? | For each evidence method, compare Qwen time per filing, accuracy and review rate with and without drafting. | — |
+| Did grounding and follow-up searches help? | Give an example of a supported correction and an unresolved case. Separate search counts from verified corrections; note whether a controlled comparison was run. | — |
+| Why did answers disagree with the key? | Separate missing evidence, misread roles or dates, numeric formatting, currency or scale errors, and disputed answer-key entries. | — |
+| What did the extra accuracy cost? | Compare elapsed time, memory and human reviews among configurations that met both targets. | — |
+
+### Final recommendation
+
+- **Decision:** Recommend [model + evidence method] for [use case], or explain why none met both targets.
+- **Evidence:** Compared with [baseline], it got [count] more filings fully right, missed [count] real orders and required [count] human reviews at [seconds] per filing.
+- **Remaining risks:** [Cases requiring human review, unresolved answer-key questions and limits of the comparison.]
+- **Next step:** [One change to test, the comparison to run and the result that would change the decision.]

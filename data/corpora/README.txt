@@ -1,5 +1,8 @@
 Full finding27d/e/f evaluation corpus: 150 PDFs, 50 per split. Filenames preserve seq_id. manifest.csv records symbols, source URLs, byte sizes, and SHA-256.
 
+Duration fields: execution_months is numeric, with integers for whole months and up to two decimal places for fractions. A blank means no separate execution duration is stated. contract_period is text: simple periods use a number and the stated unit (e.g. 5 years or 3.5 years); multi-part terms and source quotes are preserved. A label of none means no contract period is stated.
+2026-12-14: Removed execution-month labels that duplicated a verified contract or service term for filings 106557831, 106643050, 106660102, 106536501, 106779613, 106528761, 106528782, 106646041 and 106761659. The separate tenure labels remain. Filings that do not clearly distinguish a completion window from tenure were not relabelled.
+
 2026-12-10: PDFs now live flat in pdf_files/<seq_id>.pdf; manifest.csv pdf column points there. Added pdf_status, pages and text_chars. Two PDFs are truncated downloads (106542042 SEPC, 106727847 MCLOUD; keyed UNREADABLE) and 106739630 REPL has no text layer. Pre-move copy: manifest.before_pdf_files_move.csv.
 2026-12-10: 106542042 SEPC redownloaded in full (6,017,281 bytes, 48 pages); old truncated copy in _replaced/. 106727847 MCLOUD could not be fetched whole: NSE returned only partial copies. Its evaluation-key row is still UNREADABLE.
 2026-12-10: SEPC 106542042 added to the key as results_or_order_book (order-book press release, no single order value). Scored D is now 49 (regenerate_evaluation_key.py EXPECTED_SCORED_ROWS updated). Pre-change key: evaluation_key.before_sepc.csv. MCLOUD 106727847 is still unread.

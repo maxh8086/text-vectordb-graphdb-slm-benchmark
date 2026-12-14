@@ -1,6 +1,10 @@
 import unittest
 
-from graphdb_pipeline.rendering import _render_order_evaluation, _render_order_predictions
+from graphdb_pipeline.rendering import (
+    _render_order_evaluation,
+    _render_order_predictions,
+    _render_vector_prediction_traces,
+)
 
 
 class OrderEvaluationRenderingTests(unittest.TestCase):
@@ -53,17 +57,22 @@ class OrderPredictionRenderingTests(unittest.TestCase):
             "amount_unit": "crore",
             "amount_qualifier": "exact",
             "execution_months": 24,
+            "contract_period": "25 years",
+            "capacity": "62 MW (AC)",
+            "order_quantity": "2 units",
             "decision_note": "Received a letter of award.",
             "uncited_claims": ["event"],
             "citations": [],
-            "telemetry": {},
+            "telemetry": {"initial_evidence_chars": 800, "react_evidence_chars": 1250, "react_evidence_nodes": 2},
         }])
 
         self.assertIn(
-            "new_order | reported amount 268.00 crore | 24 months | (exact)",
+            "new_order | reported amount 268.00 crore | 24 months | contract period: 25 years | capacity: 62 MW (AC) | order quantity: 2 units | (exact)",
             html,
         )
         self.assertIn("Review reason: missing a valid event-field citation.", html)
+        self.assertIn("800 chars", html)
+        self.assertIn("2 passages, 1,250 chars", html)
 
     def test_trace_formats_one_decimal_amount_with_two_places(self):
         html = _render_order_predictions([{
@@ -80,6 +89,30 @@ class OrderPredictionRenderingTests(unittest.TestCase):
         }])
 
         self.assertIn("reported amount 87.10 crore", html)
+        self.assertIn("contract period: not stated", html)
+
+    def test_vector_trace_shows_contract_period_after_execution_months(self):
+        html = _render_vector_prediction_traces([{
+            "symbol": "CEIGALL",
+            "seq_id": "106567172",
+            "status": "ok",
+            "event": "new_order",
+            "order_amount": 1369,
+            "amount_unit": "crore",
+            "amount_qualifier": "approximate",
+            "execution_months": 18,
+            "contract_period": "25 years",
+            "capacity": "337 MW",
+            "order_quantity": "2 PPAs",
+            "citations": [],
+            "telemetry": {"react_evidence_chars": 512, "react_evidence_nodes": 1},
+        }])
+
+        self.assertIn(
+            "18 months | contract period: 25 years | capacity: 337 MW | order quantity: 2 PPAs",
+            html,
+        )
+        self.assertIn("1 passage, 512 chars", html)
 
 
 if __name__ == "__main__":

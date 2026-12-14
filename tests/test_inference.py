@@ -34,6 +34,21 @@ class InferenceLogFilterTests(unittest.TestCase):
         )))
 
 
+class EvidenceBudgetTests(unittest.TestCase):
+    def test_evidence_character_budget_spreads_across_passages(self):
+        evidence = [
+            {"node_id": f"page-{index}", "text": "abcdef"}
+            for index in range(3)
+        ]
+
+        limited = classification._limit_evidence_chars(evidence, 9)
+
+        self.assertEqual([row["node_id"] for row in limited], ["page-0", "page-1", "page-2"])
+        self.assertEqual([row["text"] for row in limited], ["abc", "abc", "abc"])
+        self.assertLessEqual(sum(len(row["text"]) for row in limited), 9)
+        self.assertEqual(evidence[0]["text"], "abcdef")
+
+
 class LlamaCppClassificationTests(unittest.TestCase):
     def test_preserves_llama_cpp_stop_reason_and_token_counts_on_truncated_json(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1"}
@@ -85,6 +100,7 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertIn("received a purchase order from Orion Supplies", prompt)
         self.assertIn("If a differently worded filing does not match these examples", prompt)
         self.assertIn("if the listed company's role remains unclear", prompt)
+        self.assertEqual(len(generate.call_args_list), 1)
 
     def test_qwen_requests_visible_json_and_reports_failed_generation(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1"}
@@ -93,6 +109,7 @@ class OllamaClassificationTests(unittest.TestCase):
         for content, error in (("", "no answer"), ('{"event":', "invalid JSON")):
             with self.subTest(content=content), \
                  patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), \
+                 patch.object(classification.config, "MAX_GENERATION_TOKENS", 2048), \
                  patch.object(classification.requests, "post") as post:
                 post.return_value = Mock(ok=True, **{"json.return_value": {
                     "message": {"content": content}, "done_reason": "length",
@@ -103,6 +120,7 @@ class OllamaClassificationTests(unittest.TestCase):
                 payload = post.call_args.kwargs["json"]
                 self.assertIs(payload["think"], False)
                 self.assertEqual(payload["format"]["type"], "object")
+                self.assertEqual(payload["options"]["num_predict"], 2048)
 
     def test_invalid_first_response_keeps_ollama_usage_telemetry(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1"}
@@ -152,6 +170,8 @@ class OllamaClassificationTests(unittest.TestCase):
             },
         }
         with patch.object(classification.config, "RETRIEVAL_NUM_CTX", 8192), patch.object(
+            classification.config, "ENSEMBLE_EXTRACTION_PASSES", 2
+        ), patch.object(
             classification, "_classify_once", side_effect=[first, RuntimeError("token repeat limit reached")]
         ) as classify, patch.object(
             classification, "_plan_react_search", side_effect=RuntimeError("planner unavailable")
@@ -193,7 +213,7 @@ class OllamaClassificationTests(unittest.TestCase):
             **document, "filing_id": "one", "node_id": "page-2", "label": "Page",
             "page": 2, "text": "Time period by which the order is to be executed: 18 months.",
         }]
-        with patch.object(
+        with patch.object(classification.config, "ENSEMBLE_EXTRACTION_PASSES", 2), patch.object(
             classification, "_classify_once", side_effect=[first, independent, final]
         ) as classify, patch.object(
             classification, "_plan_react_search",
@@ -289,8 +309,8 @@ class OllamaClassificationTests(unittest.TestCase):
         evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": text}]
         response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
         with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
-            classification.requests, "post", return_value=response
-        ):
+            classification.config, "ENSEMBLE_EXTRACTION_PASSES", 2
+        ), patch.object(classification.requests, "post", return_value=response):
             prediction = classification.classify_order_filing(
                 document, evidence, model="gemma4-e4b-draft", base_url="http://localhost:11434",
             )

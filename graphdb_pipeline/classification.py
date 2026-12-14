@@ -226,22 +226,28 @@ def normalize_contract_period(period: str | None) -> str | None:
 
 
 
+def _numeric_token_value(token: str) -> float:
+    if "." not in token and re.fullmatch(r"\d{1,3},\d{2}", token):
+        return float(token.replace(",", "."))
+    return float(token.replace(",", ""))
+
+
 def _number_in_evidence(number: Any, evidence_texts: list[str]) -> bool:
     """Match numeric values, not their spelling, after removing digit-group separators."""
     if isinstance(number, bool) or not isinstance(number, (int, float, Decimal)):
         return False
     try:
         target = Decimal(str(number))
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
         return False
     if not target.is_finite():
         return False
 
     for text in evidence_texts:
-        cleaned = re.sub(r"(?<=\d)[, ](?=\d)", "", _normalise_quote_text(text))
+        cleaned = re.sub(r"(?<=\d) (?=\d)", "", _normalise_quote_text(text))
         for token in re.findall(r"(?<![A-Za-z0-9])\d[\d,]*(?:\.\d+)?", cleaned):
             try:
-                evidence_number = Decimal(token.replace(",", ""))
+                evidence_number = Decimal(str(_numeric_token_value(token)))
             except InvalidOperation:
                 continue
             if evidence_number == target:
@@ -250,39 +256,111 @@ def _number_in_evidence(number: Any, evidence_texts: list[str]) -> bool:
 
 
 
+def _currency_from_quote(quote: str) -> str | None:
+    pattern = r"(?<!\w)(INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY|Rs\.?|₹|\$|€|£)(?!\w)"
+    matches = {match.group(1).upper() for match in re.finditer(pattern, quote, re.I)}
+    if len(matches) != 1:
+        return None
+    currency = matches.pop()
+    return {"₹": "INR", "RS": "INR", "RS.": "INR", "$": "USD", "€": "EUR", "£": "GBP"}.get(currency, currency)
+
+
+def _unit_from_quote(quote: str) -> str | None:
+    pattern = r"\b(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b"
+    matches = {_UNIT_ALIASES.get(match.group(1).lower(), match.group(1).lower()) for match in re.finditer(pattern, quote, re.I)}
+    if len(matches) != 1:
+        return None
+    unit = matches.pop()
+    return unit.rstrip("s") if unit in {"crores", "lakhs"} else unit
+
+
+def _single_number_from_quote(quote: str) -> float | None:
+    numbers = re.findall(r"(?<!\d)\d+(?:,\d+)*(?:\.\d+)?", quote)
+    if len(numbers) != 1:
+        return None
+    return float(numbers[0].replace(",", ""))
+
+
 def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] | None:
-    """Recover one explicitly cited amount when the model returned only its verbatim quote."""
+    """Extract a single monetary candidate while tolerating number punctuation and separate metadata."""
     lowered = quote.casefold()
     if re.search(r"\border classification\b|\b(?:value|price) band\b", lowered):
         return None
-    numbers = list(re.finditer(r"(?<![\w.])\d+(?:,\d+)*(?:\.\d+)?", quote))
-    if len(numbers) != 1:
-        return None
-    number = numbers[0]
-    before, after = quote[:number.start()], quote[number.end():]
-    unit_match = re.match(r"\s*(?:/\s*-\s*)?(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b", after, re.I)
+    numbers = list(re.finditer(r"(?<!\d)\d+(?:,\d+)*(?:\.\d+)?", quote))
     currency_pattern = r"(?<!\w)(INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY|Rs\.?|₹|\$|€|£)"
-    currency_match = re.search(currency_pattern + r"\s*$", before, re.I)
-    if currency_match is None:
-        tail = after[unit_match.end():] if unit_match else after
-        currency_match = re.match(r"\s*" + currency_pattern + r"(?!\w)", tail, re.I)
-    currency = currency_match.group(1).upper() if currency_match else None
-    currency = {"₹": "INR", "RS": "INR", "RS.": "INR", "$": "USD", "€": "EUR", "£": "GBP"}.get(currency, currency)
-    if currency is None and (unit_match is None or not re.search(r"\b(?:crores?|cr|lakhs?|lacs?|lac)\b", unit_match[1], re.I)):
+    unit_pattern = r"(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)"
+    candidates = []
+    for number in numbers:
+        before, after = quote[:number.start()], quote[number.end():]
+        unit_match = re.match(
+            r"\s*(?:/\s*-\s*)?(?:[A-Za-z]{1,2}\s+)?" + unit_pattern + r"\b",
+            after, re.I,
+        )
+        currency_match = re.search(currency_pattern + r"\s*$", before, re.I)
+        if currency_match is None:
+            tail = after[unit_match.end():] if unit_match else after
+            currency_match = re.match(r"\s*" + currency_pattern + r"(?!\w)", tail, re.I)
+        has_currency = currency_match is not None
+        has_scale = unit_match is not None
+        has_slash_amount = bool(re.match(r"\s*/\s*-", after))
+        if not (has_currency or has_scale or has_slash_amount):
+            continue
+        if unit_match is None and re.match(r"\s*(?:MW|MWh|MVA|GW|kW|%)\b", after, re.I):
+            continue
+        currency = _currency_from_quote(currency_match.group(1)) if currency_match else None
+        unit = _unit_from_quote(unit_match.group(1)) if unit_match else "unit"
+        candidates.append((_numeric_token_value(number[0]), unit or "unit", currency, number))
+    if len(candidates) != 1:
         return None
-    if unit_match is None and re.match(r"\s*(?:MW|MWh|MVA|GW|kW|%)\b", after, re.I):
-        return None
-    raw_unit = unit_match.group(1).lower() if unit_match else "unit"
-    unit = _UNIT_ALIASES.get(raw_unit, raw_unit)
-    if unit in {"crore", "lakh"}:
-        unit = unit.rstrip("s")
+    amount, unit, currency, _ = candidates[0]
     qualifier = (
         "lower_bound" if re.search(r"\b(exceed(?:ing|s)?|at least|more than)\b", lowered)
         else "upper_bound" if re.search(r"\b(up to|not more than|maximum)\b", lowered)
         else "approximate" if re.search(r"\b(approx(?:imately)?|around|roughly|estimated|estimate)\b", lowered)
         else "exact"
     )
-    return float(number[0].replace(",", "")), unit, currency, qualifier
+    return amount, unit, currency, qualifier
+
+
+def _numeric_hint_passages(evidence: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Return bounded, deduplicated monetary and duration passages as verification clues."""
+    amount_signal = re.compile(
+        r"(?i)\b(?:order|contract|project|estimated|aggregate|total|consideration)\s+"
+        r"(?:value|price|amount|worth)\b|\b(?:INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY)\b|"
+        r"₹|\bRs\.?|\$|€|£|\b(?:crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b"
+    )
+    amount_number = re.compile(r"(?<!\d)\d+(?:,\d+)*(?:\.\d+)?")
+    duration_pattern = re.compile(r"(?i)(?<![\d.])\d+(?:\.\d+)?\s*(?:days?|weeks?|months?|years?)\b")
+    amount_hints: list[str] = []
+    duration_hints: list[str] = []
+    for row in evidence:
+        text = _normalise_quote_text(row["text"])
+        for match in amount_number.finditer(text):
+            start, end = max(0, match.start() - 90), min(len(text), match.end() + 90)
+            snippet = text[start:end]
+            if amount_signal.search(snippet):
+                hint = f"[{row['node_id']} p.{row['page']}] …{snippet}…"
+                if hint not in amount_hints:
+                    amount_hints.append(hint)
+        for match in duration_pattern.finditer(text):
+            start, end = max(0, match.start() - 70), min(len(text), match.end() + 70)
+            hint = f"[{row['node_id']} p.{row['page']}] …{text[start:end]}…"
+            if hint not in duration_hints:
+                duration_hints.append(hint)
+    return {"amount": amount_hints[:8], "duration": duration_hints[:8]}
+
+
+def _format_numeric_hint_passages(passages: dict[str, list[str]]) -> str:
+    sections = []
+    if passages["amount"]:
+        sections.append("Possible monetary passages (regex hints; verify and extract currency/scale separately):\n" + "\n".join(passages["amount"]))
+    if passages["duration"]:
+        sections.append("Possible time-period passages (regex hints; distinguish execution/delivery from warranty or contract tenure):\n" + "\n".join(passages["duration"]))
+    return "\n\n".join(sections)
+
+
+def _numeric_extraction_hints(evidence: list[dict[str, Any]]) -> str:
+    return _format_numeric_hint_passages(_numeric_hint_passages(evidence))
 
 
 def _duration_from_quote(quote: str) -> tuple[float, str] | None:
@@ -468,9 +546,9 @@ def _classify_once(
     response_schema = {
         "type": "object",
         "properties": {
-            "event": {"type": "string", "enum": sorted(ORDER_EVENTS)},
             "role": {"type": "string", "enum": sorted(ORDER_ROLES)},
             "stage": {"type": "string", "enum": sorted(ORDER_STAGES)},
+            "event": {"type": "string", "enum": sorted(ORDER_EVENTS)},
             "binding_status": {"type": "string", "enum": sorted(ORDER_BINDING_STATUSES)},
             "stage_conditions": {"type": ["string", "null"]},
             # Preserve the printed amount and scale; INR conversion is retained only for legacy metrics.
@@ -503,7 +581,7 @@ def _classify_once(
             },
         },
         "required": [
-            "event", "role", "stage", "binding_status", "stage_conditions", "order_amount", "amount_qualifier", "amount_unit", "currency_code",
+            "role", "stage", "event", "binding_status", "stage_conditions", "order_amount", "amount_qualifier", "amount_unit", "currency_code",
             "duration_value", "duration_unit", "currency", "unit_price", "order_quantity",
             "capacity", "contract_period", "decision_note", "evidence",
         ],
@@ -623,9 +701,21 @@ def _classify_once(
         "and state what is unclear in decision_note.\n"
         "Do not mix filings."
     )
+    system_prompt += (
+       " Regex-located amount and duration snippets are hints only: verify them in the filing and choose the figure "
+       "that represents the relevant order value and execution/delivery period. Extract currency (for example Rs./₹ = INR) "
+       "separately from denomination/scale (unit, lakh, crore, million, etc.); Rs. is not a scale. Keep execution time "
+       "distinct from contract tenure, warranty, and maintenance. When source text lists component and aggregate amounts, "
+       "use the explicitly stated aggregate for the whole order if it is clearly identified; do not calculate a total or "
+       "combine unrelated amounts yourself. Do not convert amounts; preserve the source number, currency, and scale "
+       "for downstream conversion."
+    )
+    numeric_hint_passages = _numeric_hint_passages(evidence)
+    numeric_hints = _format_numeric_hint_passages(numeric_hint_passages)
     user_prompt = (
         f"Listed company: {document['symbol']}\nFiling ID: {document['seq_id']}\n\n"
-        f"Evidence passages:\n{context}\n\n"
+        + (f"Regex-located numeric hints (clues only; verify against the evidence and do not treat as conclusions):\n{numeric_hints}\n\n" if numeric_hints else "")
+        + f"Evidence passages:\n{context}\n\n"
         f"Return event, role, stage, {'binding_status, stage_conditions, ' if experimental else ''}"
         "order_amount, amount_qualifier, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
         "evidence citations. Use evidence.field values event, role, stage, order_amount, amount_qualifier, duration, "
@@ -675,6 +765,10 @@ def _classify_once(
         result = json.loads(cleaned_content)
     except json.JSONDecodeError as exc:
         raise ValueError(f"Model returned invalid JSON for {filing} ({response_details}): {exc}") from exc
+    raw_model_numeric = {
+        field: result.get(field)
+        for field in ("order_amount", "amount_unit", "currency_code", "amount_qualifier", "duration_value", "duration_unit")
+    } if isinstance(result, dict) else {}
     required = set(response_schema["required"])
     if isinstance(result, dict):
         result.setdefault("amount_qualifier", None)
@@ -742,12 +836,50 @@ def _classify_once(
             "page": source["page"] if source else None,
         })
 
-    amount_quotes = [row["verbatim_quote"] for row in citations if row["valid"] and row["field"] in {
+    if result["event"] == "new_order" and result["role"] in {"awards_work", "neither"}:
+        result["event"] = "other"
+        result["stage"] = "not_applicable"
+
+    amount_rows = [row for row in citations if row["valid"] and row["field"] in {
         "order_amount", "value_inr", "amount_qualifier", "amount_unit", "currency_code",
     }]
+    amount_quotes = [row["verbatim_quote"] for row in amount_rows]
+    quoted_currencies = {
+        currency for row in amount_rows
+        if (currency := _currency_from_quote(row["verbatim_quote"])) is not None
+    }
+    quoted_units = {
+        unit for row in amount_rows
+        if (unit := _unit_from_quote(row["verbatim_quote"])) is not None
+    }
+    if len(quoted_currencies) == 1:
+        result["currency_code"] = quoted_currencies.pop()
+    if len(quoted_units) == 1:
+        result["amount_unit"] = quoted_units.pop()
+    if (
+        result["order_amount"] is not None
+        and result["order_amount"] >= 1e7
+        and result["amount_unit"] in {"lakh", "crore"}
+    ):
+        explicit_scale = any(
+            (amount := _amount_from_quote(row["verbatim_quote"])) is not None
+            and amount[0] == result["order_amount"]
+            and amount[1] in {"lakh", "crore"}
+            for row in citations if row["valid"]
+        )
+        if not explicit_scale:
+            result["amount_unit"] = "unit"
     amount_check = None
     if result["amount_qualifier"] != "range":
         quoted = {amount for quote in amount_quotes if (amount := _amount_from_quote(quote)) is not None}
+        if not quoted:
+            number_quotes = [
+                amount for row in amount_rows if row["field"] == "order_amount"
+                if (amount := _single_number_from_quote(row["verbatim_quote"])) is not None
+            ]
+            if len(number_quotes) == 1:
+                number = number_quotes[0]
+                quoted = {(number, result["amount_unit"] or "unit", result["currency_code"], result["amount_qualifier"] or "exact")}
         if len(quoted) == 1:
             amount, unit, currency, qualifier = quoted.pop()
             result.update(order_amount=amount, amount_unit=unit, currency_code=currency or result["currency_code"],
@@ -757,8 +889,8 @@ def _classify_once(
             # Without a decisive quote, confirm the structured number next to a monetary marker.
             expected = result["order_amount"], result["amount_unit"] or "unit", result["currency_code"]
             candidates = quoted or {
-                amount for row in evidence for line in row["text"].splitlines()
-                if (amount := _amount_from_quote(line)) is not None
+                amount for row in evidence
+                if (amount := _amount_from_quote(_normalise_quote_text(row["text"]))) is not None
             }
             event_amounts = [
                 amount for row in citations if row["valid"] and row["field"] == "event"
@@ -847,6 +979,22 @@ def _classify_once(
         "fx_status": fx["status"],
         "amount_check": amount_check,
         "duration_check": duration_check,
+        "numeric_diagnostics": {
+            "regex_hints": numeric_hint_passages,
+            "model_output": raw_model_numeric,
+            "postprocessed": {
+                "order_amount": result["order_amount"],
+                "amount_unit": result["amount_unit"],
+                "currency_code": result["currency_code"],
+                "amount_qualifier": result["amount_qualifier"],
+                "duration_value": result["duration_value"],
+                "duration_unit": result["duration_unit"],
+                "value_inr": value_inr,
+                "execution_months": execution_months,
+                "amount_check": amount_check,
+                "duration_check": duration_check,
+            },
+        },
         "currency": result["currency"],
         "unit_price": result["unit_price"],
         "order_quantity": result["order_quantity"],
@@ -952,9 +1100,30 @@ def _candidate_quality(candidate: dict[str, Any]) -> tuple[int, int, int, int, i
 
 def _unresolved_numeric_fields(candidate: dict[str, Any]) -> list[str]:
     fields = []
-    if candidate.get("amount_check") == "unverified_monetary_amount":
+    diagnostics = candidate.get("numeric_diagnostics") or {}
+    hints = diagnostics.get("regex_hints") or {}
+    new_order = candidate.get("event") == "new_order"
+
+    amount_hints = hints.get("amount", [])
+    if candidate.get("amount_check") == "unverified_monetary_amount" or (
+        new_order and amount_hints and (
+            candidate.get("order_amount") is None or (
+                len(amount_hints) > 1
+                and not (candidate.get("amount_check") == "found" and candidate.get("order_amount") is not None)
+            )
+        )
+    ):
         fields.append("order_amount")
-    if candidate.get("duration_check") == "unresolved_duration_quote":
+
+    duration_hints = hints.get("duration", [])
+    if candidate.get("duration_check") in {"unresolved_duration_quote", "number_not_in_text"} or (
+        new_order and duration_hints and (
+            candidate.get("duration_value") is None or (
+                len(duration_hints) > 1
+                and not (candidate.get("duration_check") == "found" and candidate.get("duration_value") is not None)
+            )
+        )
+    ):
         fields.append("duration_value")
     return fields
 
@@ -973,11 +1142,16 @@ def _plan_react_search(
         {
             field: _candidate_value(candidate, field)
             for field in _ENSEMBLE_FIELDS
-        } | {"decision_note": candidate.get("decision_note", "")[:700]}
+        } | {
+            "decision_note": candidate.get("decision_note", "")[:700],
+            "numeric_hints": (candidate.get("numeric_diagnostics") or {}).get("regex_hints", {}),
+        }
         for candidate in candidates
     ], ensure_ascii=False)
     system_prompt = (
-        "Plan a targeted evidence search within one supplied company's filing. Return only JSON with "
+        "Plan a targeted evidence search within one supplied company's filing. Use the numeric hint passages "
+        "to formulate searches for the exact amount or execution/delivery period, while distinguishing components "
+        "from aggregate totals and execution time from tenure. Return only JSON with "
         "up to four short literal search phrases and the disputed fields they could resolve. Do not "
         "answer the filing question, invent evidence, or request external information. Prefer phrases "
         "likely to occur in an exchange disclosure, such as 'time period by which the order is to be "
@@ -1203,12 +1377,21 @@ def classify_order_filing(
                 if row.get("node_id") and row.get("node_id") not in {item.get("node_id") for item in evidence}
             })
             react_evidence = _merge_evidence(evidence, additional)
-            if react_evidence:
+            skip_adjudication = (
+                react_added_nodes == 0
+                and len(candidates) == 1
+                and not event_quote_missing
+                and not any(_invalid_citations(row) for row in candidates)
+            )
+            if react_evidence and not skip_adjudication:
                 candidate_summary = json.dumps([
                     {
                         field: _candidate_value(candidate, field)
                         for field in _ENSEMBLE_FIELDS
-                    } | {"decision_note": candidate.get("decision_note", "")[:700]}
+                    } | {
+                        "decision_note": candidate.get("decision_note", "")[:700],
+                        "numeric_hints": (candidate.get("numeric_diagnostics") or {}).get("regex_hints", {}),
+                    }
                     for candidate in candidates
                 ], ensure_ascii=False)
                 retry_note = (
@@ -1226,6 +1409,8 @@ def classify_order_filing(
                     telemetry_records=model_response_records,
                 )
                 candidates.append(final)
+            elif skip_adjudication:
+                react_error = "Targeted evidence search returned no new passages"
             else:
                 react_error = "Targeted evidence search returned no passages"
         except (ValueError, json.JSONDecodeError, requests.RequestException, RuntimeError) as exc:
@@ -1299,10 +1484,19 @@ def classify_order_filing(
         react_error=react_error,
     )
     telemetry["model_response_records"] = model_response_records or model_calls
+    numeric_diagnostics = dict(best.get("numeric_diagnostics") or {})
+    numeric_diagnostics["attempts"] = [
+        {
+            "call_kind": (candidate.get("telemetry") or {}).get("call_kind"),
+            **(candidate.get("numeric_diagnostics") or {}),
+        }
+        for candidate in candidates
+    ]
     return {
         **best,
         "raw_event": best.get("raw_event", best.get("event")),
         "review_needed": best.get("status") != "ok" or bool(conflicts) or bool(react_error),
         "conflicting_fields": conflicts,
+        "numeric_diagnostics": numeric_diagnostics,
         "telemetry": telemetry,
     }

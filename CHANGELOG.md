@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### V5 — default inference regression mitigation
+
+- Restored the `93aeb90` inference prompt, response schema, and event-citation behavior by default after a full-run dashboard showed lower legacy accuracy. The expanded prompt, binding-status fields, and event-quote recovery remain available via `V5_EXPERIMENTAL_AWARD_EXTRACTION=1`. No gold labels, scoring rules, or stored scores changed.
+- Preserve the monetary scale when Indian filing notation puts `/-` between the amount and scale, e.g. `Rs. 1,369/- crore`. An exact event excerpt can corroborate the already-extracted number, scale, and currency without a separate amount citation.
+
 ### V5 — incoming-order use-case evaluation
 
 - Added an optional use-case gold schema for listed-company role, award stage, binding status, material conditions, source amount, currency, scale, and qualifier. When these labels are present, the evaluator reports direction, stage/status/condition, source-amount, incoming-award precision/recall/F1, and use-case core-row accuracy without INR/FX conversion or an amount-citation gate.

@@ -260,7 +260,7 @@ def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] 
         return None
     number = numbers[0]
     before, after = quote[:number.start()], quote[number.end():]
-    unit_match = re.match(r"\s*(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b", after, re.I)
+    unit_match = re.match(r"\s*(?:/\s*-\s*)?(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b", after, re.I)
     currency_pattern = r"(?<!\w)(INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY|Rs\.?|₹|\$|€|£)"
     currency_match = re.search(currency_pattern + r"\s*$", before, re.I)
     if currency_match is None:
@@ -509,11 +509,17 @@ def _classify_once(
         ],
         "additionalProperties": False,
     }
+    experimental = config.EXPERIMENTAL_AWARD_EXTRACTION
+    if not experimental:
+        for field in ("binding_status", "stage_conditions"):
+            del response_schema["properties"][field]
+            response_schema["required"].remove(field)
     system_prompt = (
         "Classify one exchange filing for the listed company named in the input. Use only the "
                 "supplied passages and return only the requested JSON. Keep decision_note to one concise "
                 "factual sentence of at most 20 words; do not include chain-of-thought or analysis. Return "
                 "the required event citation and at most three additional field-specific citations. "
+        + (
                 "event=new_order when the listed company receives work, and role=receives_work only for that direction. "
                 "A keywords (LoA, award/receipt, work order, purchase order, bagged order/contract, order win) are high-priority "
                 "review cues, not proof without role context. B keywords (LOI, L1/lowest bidder, concession agreement, PPA) "
@@ -524,16 +530,25 @@ def _classify_once(
                 "for non-orders and null conditions when none are stated. Do not treat court, tax, regulatory, "
                 "buyer-side purchase, supplier award, or an order-book update as a new incoming order. Use "
                 "not_applicable only for non-orders. Use results_or_order_book for a results "
-        "release or periodic order-book update; use other for buyer/awarder transactions, partner "
+            if experimental else
+                "event=new_order when the company "
+                "receives/is awarded an order or contract, including L1/lowest-bidder, empanelment, and "
+                "PPA cases; use stage to show award maturity. For a new_order, use other if its maturity does not fit a listed stage; use not_applicable only for non-orders. Use results_or_order_book for a results "
+        )
+        + "release or periodic order-book update; use other for buyer/awarder transactions, partner "
         "awards, cancellations, progress/completion of an earlier award, or no qualifying order. "
         "role distinguishes receives_work, awards_work, and neither. Do NOT convert or multiply any number. "
         "Extract the explicitly stated order or contract value independently of event, role, and stage, "
         "including earlier awards and buyer-side contracts. Do not substitute aggregate order-book, "
         "revenue, budget, or unrelated figures. When a single monetary figure is stated, return it as "
         "a number even if it is approximate, a bound, or otherwise qualified. "
-        "a verbatim_quote, if supplied, is only the source wording, while order_amount is the separate numeric "
-        "amount. Amount citations are optional and do not determine extraction or scoring; prioritize capturing "
-        "the printed amount, source currency, scale and qualifier. Preserve the numeric value without rounding or inventing precision; trailing zeros are "
+        + (
+            "A verbatim_quote, if supplied, is only the source wording, while order_amount is the separate numeric "
+            "amount. Amount citations are optional; prioritize capturing the printed amount, source currency, scale and qualifier. "
+            if experimental else
+            "Cite the amount separately; a verbatim_quote is only the source wording, while order_amount is the separate numeric amount. "
+        )
+        + "Preserve the numeric value without rounding or inventing precision; trailing zeros are "
         "formatting only (87.1 and 87.10 are the same value). The result display standardizes reported "
         "amounts to two decimal places. order_amount = the number exactly as printed next to the order value "
         "(remove thousands separators only). amount_unit = the scale word printed with it (crore, lakh, "
@@ -544,16 +559,23 @@ def _classify_once(
         "Set amount_qualifier to exact for an unqualified figure, approximate for 'approximately' or 'estimated', "
         "lower_bound for 'exceeding' or 'at least', upper_bound for 'up to', or other for a different qualifier. "
         "Use range with a null order_amount for a range without a single stated figure, and null when no monetary "
-        "order value is disclosed. Preserve the source wording in the decision note; an amount citation is optional. "
-        "Return null for amount or duration when there is a range, an estimate band with no single figure, "
+        "order value is disclosed. "
+        + ("Preserve the source wording in the decision note; an amount citation is optional. " if experimental else
+           "Preserve the source wording in the decision note and any amount citation. ")
+        + "Return null for amount or duration when there is a range, an estimate band with no single figure, "
         "capacity, tariff, O&M, warranty or PPA tenure, or a calendar date. Do not use an unstated total. "
         "Do not infer missing values. Add an evidence citation with field='event' containing an exact source quote "
+        + (
         "that supports the event label, even for other or results_or_order_book. Cite the filing's positive "
         "description of what happened (for example, a director appointment or consolidated order-book update), "
         "not a sentence you wrote saying it is not a new order. Put this citation first; a decision_note "
         "citation does not replace it. Use a short contiguous excerpt rather than paraphrasing or joining lines "
         "that are not adjacent in the source. Quotes for the other fields are optional. "
-        "For a new_order only, give currency, unit_price, and order_quantity as stated, or null. "
+        if experimental else
+        "that supports the event label. A decision_note citation does not replace the required event citation. "
+        "Quotes for the other fields are optional. "
+        )
+        + "For a new_order only, give currency, unit_price, and order_quantity as stated, or null. "
         "order_quantity is a count of units ordered (for example 2 units or 500 nos), never a project "
         "description or capacity; return null if no count is stated. "
         "Keep these categories apart: order_amount is only the explicitly stated order amount; capacity is plant, "
@@ -604,7 +626,8 @@ def _classify_once(
     user_prompt = (
         f"Listed company: {document['symbol']}\nFiling ID: {document['seq_id']}\n\n"
         f"Evidence passages:\n{context}\n\n"
-        "Return event, role, stage, binding_status, stage_conditions, order_amount, amount_qualifier, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
+        f"Return event, role, stage, {'binding_status, stage_conditions, ' if experimental else ''}"
+        "order_amount, amount_qualifier, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
         "evidence citations. Use evidence.field values event, role, stage, order_amount, amount_qualifier, duration, "
         "currency, unit_price, order_quantity, capacity, contract_period, or decision_note. Each citation quote must exactly match its node."
         + (f"\n\n{retry_note}" if retry_note else "")
@@ -655,17 +678,18 @@ def _classify_once(
     required = set(response_schema["required"])
     if isinstance(result, dict):
         result.setdefault("amount_qualifier", None)
-        result.setdefault("binding_status", "unknown")
-        result.setdefault("stage_conditions", None)
+        if experimental:
+            result.setdefault("binding_status", "unknown")
+            result.setdefault("stage_conditions", None)
     if not isinstance(result, dict) or set(result) != required:
         raise ValueError(f"Model returned an invalid structured result: {result!r}")
     if (
         result["event"] not in ORDER_EVENTS or result["role"] not in ORDER_ROLES
         or result["stage"] not in ORDER_STAGES
-        or result["binding_status"] not in ORDER_BINDING_STATUSES
+        or (experimental and result["binding_status"] not in ORDER_BINDING_STATUSES)
     ):
         raise ValueError(f"Model returned an unsupported event, role, stage, or binding status: {result!r}")
-    if result["stage_conditions"] is not None and not isinstance(result["stage_conditions"], str):
+    if result.get("stage_conditions") is not None and not isinstance(result["stage_conditions"], str):
         raise ValueError(f"Model returned invalid stage conditions: {result!r}")
     if not isinstance(result["decision_note"], str) or not isinstance(result["evidence"], list):
         raise ValueError(f"Model returned invalid note or evidence fields: {result!r}")
@@ -736,12 +760,19 @@ def _classify_once(
                 amount for row in evidence for line in row["text"].splitlines()
                 if (amount := _amount_from_quote(line)) is not None
             }
-            if any((amount, unit, currency or expected[2]) == expected for amount, unit, currency, _ in candidates):
+            event_amounts = [
+                amount for row in citations if row["valid"] and row["field"] == "event"
+                and (amount := _amount_from_quote(row["verbatim_quote"])) is not None
+            ]
+            if (
+                any((amount, unit, currency or expected[2]) == expected for amount, unit, currency, _ in candidates)
+                or any(amount[:3] == expected for amount in event_amounts)
+            ):
                 amount_check = "found"
             else:
                 amount_check = "unverified_monetary_amount"
 
-    if not any(row["field"] == "event" and row["valid"] for row in citations):
+    if experimental and not any(row["field"] == "event" and row["valid"] for row in citations):
         recovered_event = _recover_event_citation(result["event"], result["role"], document, evidence)
         if recovered_event is not None:
             citations.append(recovered_event)
@@ -800,8 +831,8 @@ def _classify_once(
         "uncited_claims": uncited_claims,
         "role": result["role"],
         "stage": result["stage"],
-        "binding_status": result["binding_status"],
-        "stage_conditions": result["stage_conditions"],
+        **({"binding_status": result["binding_status"], "stage_conditions": result["stage_conditions"]}
+           if experimental else {}),
         "stage_warning": stage_warning,
         "value_inr": value_inr,
         "execution_months": execution_months,

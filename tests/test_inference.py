@@ -66,6 +66,7 @@ class LlamaCppClassificationTests(unittest.TestCase):
 
 
 class OllamaClassificationTests(unittest.TestCase):
+    @patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", True)
     def test_prompt_teaches_direction_of_work_and_an_unmatched_wording_fallback(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
         evidence = [{
@@ -296,6 +297,7 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["amount_qualifier"], "lower_bound")
         self.assertEqual(prediction["value_inr"], 18_000_000_000)
 
+    @patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", True)
     def test_event_citation_recovery_requires_label_specific_source_text(self):
         cases = (
             ("HPL", "new_order", "receives_work", "HPL Electric & Power Limited has received Work Order", True),
@@ -325,6 +327,12 @@ class OllamaClassificationTests(unittest.TestCase):
                     classification.requests, "post", return_value=response
                 ):
                     prediction = classification._classify_once(document, evidence, "test-model", "http://localhost:11434")
+                    if supported:
+                        with patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", False):
+                            baseline = classification._classify_once(document, evidence, "test-model", "http://localhost:11434")
+                        self.assertEqual(baseline["status"], "needs_review")
+                        self.assertEqual(len(baseline["citations"]), 1)
+                        self.assertNotIn("binding_status", baseline)
                 self.assertEqual(prediction["event"], event)
                 self.assertEqual(prediction["status"], "ok" if supported else "needs_review")
                 self.assertEqual(prediction["citations"][0]["field"], "decision_note")
@@ -340,7 +348,10 @@ class OllamaClassificationTests(unittest.TestCase):
         for quote, amount, field, expected_inr, expected_months in (
             ("Order to develop a 300 MW battery system", 300, "capacity", None, None),
             ("Order Classification: Significant; Value in ₹ Cr 1,000 to 2,500", 1000, "order_amount", None, None),
+            ("The combined EPC value stands at approximately Rs. 1,369/- crore", 1369, "order_amount", 13_690_000_000, None),
             ("Order awarded for ₹ 2,360,00,00,000/-", 2_360_000_000, "order_amount", 23_600_000_000, None),
+            ("The company received an order for INR 87.10 crore", 87.1, "event", 871_000_000, None),
+            ("The company received an order for INR 87.10 crore", 88, "event", None, None),
             ("18 Months from Letter of Intent", None, "duration", None, 18),
             ("Maintenance for 18 months", None, "duration", None, None),
         ):
@@ -348,15 +359,16 @@ class OllamaClassificationTests(unittest.TestCase):
                 result = {
                     "event": "new_order", "role": "receives_work", "stage": "contract_signed",
                     "order_amount": amount, "amount_qualifier": None,
-                    "amount_unit": "unit" if amount is not None else None,
+                    "amount_unit": ("crore" if field == "event" else "unit") if amount is not None else None,
                     "currency_code": "INR" if amount is not None else None,
                     "duration_value": None, "duration_unit": None,
                     "currency": None, "unit_price": None, "order_quantity": None,
                     "capacity": None, "contract_period": None, "decision_note": "Order received",
                     "evidence": [{"field": key, "source_node_id": "node-1", "verbatim_quote": quote}
-                                 for key in ("event", field)],
+                                 for key in dict.fromkeys(("event", field))],
                 }
-                evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": quote}]
+                text = f"Filed on 12 December. {quote}" if field == "event" else quote
+                evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": text}]
                 response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
                 with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
                     classification.requests, "post", return_value=response

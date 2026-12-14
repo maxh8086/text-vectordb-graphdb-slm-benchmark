@@ -5,9 +5,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 import re
+import struct
 
 import pdfplumber
 import pypdfium2 as pdfium
+from pdfminer.pdfexceptions import PDFException
 
 from graphdb_pipeline import config
 
@@ -51,13 +53,54 @@ def _ocr_pages(image_paths: list[Path]) -> dict[Path, str]:
     return extracted
 
 
+def _extract_ocr_pages(pdf_path: Path, image_dir: Path) -> list[dict[str, Any]]:
+    """Render every page with PDFium and OCR it when native PDF parsing fails."""
+    image_paths = []
+    with pdfium.PdfDocument(str(pdf_path)) as image_pdf:
+        for index in range(len(image_pdf)):
+            image_path = image_dir / f"page-{index + 1:04d}.png"
+            if not image_path.is_file():
+                render_page = image_pdf[index]
+                try:
+                    bitmap = render_page.render(scale=1.5)
+                    try:
+                        with bitmap.to_pil() as image:
+                            image.save(image_path, format="PNG")
+                    finally:
+                        bitmap.close()
+                finally:
+                    render_page.close()
+            image_paths.append(image_path)
+
+    pending = [path for path in image_paths if not path.with_suffix(".ocr.txt").is_file()]
+    ocr_results = _ocr_pages(pending) if pending else {}
+    pages = []
+    for index, image_path in enumerate(image_paths, start=1):
+        cache_path = image_path.with_suffix(".ocr.txt")
+        if cache_path.is_file():
+            ocr_text = cache_path.read_text(encoding="utf-8").strip()
+        else:
+            ocr_text = ocr_results.get(image_path, "")
+            cache_path.write_text(ocr_text, encoding="utf-8")
+        ocr_text = _normalized_text(ocr_text)
+        pages.append({
+            "page": index, "native_text": "", "tables": [],
+            "image_path": str(image_path), "ocr_text": ocr_text, "text": ocr_text,
+        })
+    return pages
+
+
 def _extract_pages(document: dict[str, str]) -> list[dict[str, Any]]:
     pdf_path = Path(document["path"])
     image_dir = _image_dir(document)
     image_dir.mkdir(parents=True, exist_ok=True)
     pages: list[dict[str, Any]] = []
     scan_images: list[Path] = []
-    with pdfplumber.open(str(pdf_path)) as text_pdf, pdfium.PdfDocument(str(pdf_path)) as image_pdf:
+    try:
+        text_pdf = pdfplumber.open(str(pdf_path))
+    except (PDFException, EOFError, OSError, ValueError, struct.error):
+        return _extract_ocr_pages(pdf_path, image_dir)
+    with text_pdf as text_pdf, pdfium.PdfDocument(str(pdf_path)) as image_pdf:
         if len(text_pdf.pages) != len(image_pdf):
             raise ValueError("PDF text and image renderers returned different page counts")
         for index, text_page in enumerate(text_pdf.pages, start=1):

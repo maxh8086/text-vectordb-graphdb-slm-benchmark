@@ -3,6 +3,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, patch
 
+from pdfminer.pdfparser import PDFSyntaxError
+
 from graphdb_pipeline.pdf_parsing_v4 import _extract_pages, extract_plain_text_pages, parse_pdf
 
 
@@ -13,6 +15,29 @@ DOCUMENT = {
 
 
 class V4PdfParsingTests(unittest.TestCase):
+    def test_pdfminer_eof_falls_back_to_pdfium_rendering_and_ocr(self):
+        image_pdf = MagicMock()
+        image_doc = image_pdf.__enter__.return_value
+        image_doc.__len__.return_value = 1
+        render_page = image_doc.__getitem__.return_value
+        bitmap = render_page.render.return_value
+
+        with TemporaryDirectory() as directory, \
+             patch("graphdb_pipeline.pdf_parsing_v4.config.PAGE_IMAGE_DIR", Path(directory)), \
+             patch("graphdb_pipeline.pdf_parsing_v4.pdfplumber.open",
+                   side_effect=PDFSyntaxError("Unexpected EOF")), \
+             patch("graphdb_pipeline.pdf_parsing_v4.pdfium.PdfDocument", return_value=image_pdf), \
+             patch("graphdb_pipeline.pdf_parsing_v4._ocr_pages",
+                   side_effect=lambda paths: {paths[0]: "Recovered page text"}):
+            pages = _extract_pages(DOCUMENT)
+
+        self.assertEqual(pages[0]["native_text"], "")
+        self.assertEqual(pages[0]["ocr_text"], "Recovered page text")
+        self.assertEqual(pages[0]["text"], "Recovered page text")
+        bitmap.to_pil.return_value.__enter__.return_value.save.assert_called_once()
+        bitmap.close.assert_called_once_with()
+        render_page.close.assert_called_once_with()
+
     def test_failed_page_extraction_releases_native_resources(self):
         text_page = MagicMock()
         text_page.extract_text.side_effect = ValueError("invalid page text")

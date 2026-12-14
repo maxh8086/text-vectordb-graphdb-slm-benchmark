@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### V5 — resilient amount and role verification
+
+- Normalize comma-decimal and OCR-corrupted amount quotes, and verify monetary amounts across line breaks. Prevent expanded rupee figures from being multiplied by an unsupported lakh/crore scale, and coerce buyer-side or unrelated roles away from `new_order`.
+- Avoid redundant numeric adjudication when extracted values are already verified, and skip ReAct adjudication when retrieval adds no evidence and the existing candidate is otherwise valid.
+- Fall back to PDFium page rendering and docTR OCR when native PDF parsing fails on truncated or malformed PDFs.
+
 ### V5 — cross-run benchmark history
 
 - Add a standalone script that regenerates a cumulative HTML summary from saved V5 benchmark JSON files, grouping results by inference model and showing sequential same-model deltas with embedding model and retrieval-method context.

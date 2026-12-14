@@ -26,6 +26,16 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
             "event_accuracy_pct": None,
             "new_order_value_accuracy_pct": None,
             "new_order_months_accuracy_pct": None,
+            "use_case_rows": 1,
+            "use_case_row_accuracy_pct": 100.0,
+            "incoming_award_precision_pct": 100.0,
+            "incoming_award_recall_pct": 100.0,
+            "incoming_award_f1_pct": 100.0,
+            "source_amount_accuracy_pct": 100.0,
+            "direction_accuracy_pct": 100.0,
+            "stage_accuracy_pct": 100.0,
+            "binding_status_accuracy_pct": 100.0,
+            "conditions_match_pct": 100.0,
             "valid_citations": 0,
             "total_citations": 0,
         }
@@ -43,7 +53,9 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
         })
 
         self.assertIn("<td>not available</td>", html)
-        self.assertIn("Real-order retention", html)
+        self.assertIn("Incoming-award recall", html)
+        self.assertIn("Source amount accuracy", html)
+        self.assertIn("Binding-status accuracy", html)
 
 
 class OrderPredictionRenderingTests(unittest.TestCase):
@@ -54,6 +66,7 @@ class OrderPredictionRenderingTests(unittest.TestCase):
             "status": "needs_review",
             "event": "new_order",
             "order_amount": 268,
+            "currency_code": "INR",
             "amount_unit": "crore",
             "amount_qualifier": "exact",
             "execution_months": 24,
@@ -67,7 +80,7 @@ class OrderPredictionRenderingTests(unittest.TestCase):
         }])
 
         self.assertIn(
-            "new_order | reported amount 268.00 crore | 24 months | contract period: 25 years | capacity: 62 MW (AC) | order quantity: 2 units | (exact)",
+            "new_order | reported amount 268 INR crore | 24 months | contract period: 25 years | capacity: 62 MW (AC) | order quantity: 2 units | (exact)",
             html,
         )
         self.assertIn("Review reason: missing a valid event-field citation.", html)
@@ -81,6 +94,7 @@ class OrderPredictionRenderingTests(unittest.TestCase):
             "status": "ok",
             "event": "new_order",
             "order_amount": 87.1,
+            "currency_code": "INR",
             "amount_unit": "crore",
             "amount_qualifier": "exact",
             "execution_months": None,
@@ -88,7 +102,7 @@ class OrderPredictionRenderingTests(unittest.TestCase):
             "telemetry": {},
         }])
 
-        self.assertIn("reported amount 87.10 crore", html)
+        self.assertIn("reported amount 87.1 INR crore", html)
         self.assertIn("contract period: not stated", html)
 
     def test_vector_trace_shows_contract_period_after_execution_months(self):

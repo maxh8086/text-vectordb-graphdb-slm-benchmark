@@ -1,7 +1,15 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from graphdb_pipeline.classification import convert_duration_to_months
-from graphdb_pipeline.evaluation import _optional_number, evaluate_order_predictions, score_extra_fields
+from graphdb_pipeline.evaluation import (
+    _optional_number,
+    _source_amount_matches,
+    evaluate_order_predictions,
+    load_order_gold_key,
+    score_extra_fields,
+)
 
 
 class EvaluationMetricsTests(unittest.TestCase):
@@ -34,6 +42,76 @@ class EvaluationMetricsTests(unittest.TestCase):
         self.assertIsInstance(whole, int)
         self.assertEqual(decimal, 7.49)
         self.assertIsInstance(decimal, float)
+
+    def test_source_amount_match_preserves_currency_scale_and_qualifier_without_fx(self):
+        gold = {
+            "source_amount": 1369, "source_currency": "Rs", "source_scale": "crore",
+            "source_qualifier": "approximate",
+        }
+        prediction = {
+            "order_amount": 1369.0, "currency_code": "INR", "amount_unit": "crores",
+            "amount_qualifier": "approximately",
+        }
+        self.assertTrue(_source_amount_matches(prediction, gold))
+        prediction["currency_code"] = "USD"
+        self.assertFalse(_source_amount_matches(prediction, gold))
+        prediction["currency_code"] = "INR"
+        prediction["order_amount"] = 1370
+        self.assertFalse(_source_amount_matches(prediction, gold))
+        prediction["order_amount"] = 1369
+        prediction["amount_qualifier"] = "exact"
+        self.assertFalse(_source_amount_matches(prediction, gold))
+
+    def test_use_case_metrics_score_direction_stage_and_source_amount_without_citation_gate(self):
+        gold_rows = [{
+            "split": "testd", "split_code": "d", "seq_id": "1", "symbol": "ONE",
+            "event": "new_order", "value_inr": None, "execution_months": 18,
+            "use_case_role": "receives_work", "use_case_stage": "loa_received",
+            "use_case_binding_status": "confirmed", "use_case_conditions": "subject to statutory approval",
+            "source_amount": 1369, "source_currency": "INR", "source_scale": "crore",
+            "source_qualifier": "approximate",
+        }]
+        predictions = [{
+            "seq_id": "1", "symbol": "ONE", "status": "needs_review", "event": "new_order",
+            "role": "receives_work", "stage": "loa_received", "binding_status": "confirmed",
+            "stage_conditions": "subject to statutory approval", "order_amount": 1369,
+            "currency_code": "INR", "amount_unit": "crore", "amount_qualifier": "approximate",
+            "execution_months": 18,
+            "citations": [{"field": "order_amount", "valid": False}],
+        }]
+        result = evaluate_order_predictions(
+            gold_rows, predictions, [{"seq_id": "1", "symbol": "ONE", "split": "testd"}],
+        )
+        row = result["rows"][0]
+        self.assertTrue(row["use_case_row_correct"])
+        self.assertTrue(row["source_amount_correct"])
+        self.assertEqual(result["summary"]["source_amount_accuracy_pct"], 100.0)
+        self.assertEqual(result["summary"]["binding_status_accuracy_pct"], 100.0)
+        self.assertEqual(result["summary"]["conditions_match_pct"], 100.0)
+        self.assertEqual(result["summary"]["use_case_row_accuracy_pct"], 100.0)
+
+    def test_gold_loader_accepts_complete_use_case_labels_and_rejects_partial_schema(self):
+        manifest = [{"seq_id": "1", "symbol": "ONE", "split": "testd"}]
+        header = (
+            "split,seq_id,symbol,event,value_inr,execution_months,use_case_role,use_case_stage,"
+            "use_case_binding_status,use_case_conditions,source_amount,source_currency,source_scale,source_qualifier\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "evaluation_key.csv"
+            path.write_text(
+                header + "testd,1,ONE,new_order,,18,receives_work,loa_received,confirmed,subject to statutory approval,1369,INR,crore,approximate\n",
+                encoding="utf-8",
+            )
+            loaded = load_order_gold_key(path, manifest, only_loaded=True)
+            self.assertEqual(loaded[0]["source_amount"], 1369)
+            self.assertEqual(loaded[0]["use_case_role"], "receives_work")
+            path.write_text(
+                "split,seq_id,symbol,event,value_inr,execution_months,use_case_role\n"
+                "testd,1,ONE,new_order,,18,receives_work\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Use-case gold schema must include all"):
+                load_order_gold_key(path, manifest, only_loaded=True)
 
     def test_quality_and_performance_facts_are_aggregated_without_blending_them(self):
         gold_rows = [

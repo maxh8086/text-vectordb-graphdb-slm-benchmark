@@ -1,16 +1,27 @@
 """Gold-key loading, scoring and extra-field scoring."""
 
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 import csv
 import math
 
-from graphdb_pipeline.classification import ORDER_EVENTS, normalize_contract_period
+from graphdb_pipeline.classification import (
+    ORDER_BINDING_STATUSES,
+    ORDER_EVENTS,
+    ORDER_ROLES,
+    ORDER_STAGES,
+    normalize_contract_period,
+)
 
 
 EXPECTED_SCORED_ROWS_BY_SPLIT = {"d": 49, "e": 50, "f": 50}
 
+USE_CASE_GOLD_COLUMNS = {
+    "use_case_role", "use_case_stage", "use_case_binding_status", "use_case_conditions",
+    "source_amount", "source_currency", "source_scale", "source_qualifier",
+}
 
 
 def _split_code(value: str) -> str:
@@ -60,6 +71,14 @@ def load_order_gold_key(
         reader = csv.DictReader(file)
         if not reader.fieldnames or not required.issubset(reader.fieldnames):
             raise ValueError(f"Gold key must include columns: {', '.join(sorted(required))}")
+        present_use_case_fields = USE_CASE_GOLD_COLUMNS.intersection(reader.fieldnames)
+        if present_use_case_fields and present_use_case_fields != USE_CASE_GOLD_COLUMNS:
+            missing_use_case_fields = USE_CASE_GOLD_COLUMNS - present_use_case_fields
+            raise ValueError(
+                "Use-case gold schema must include all of: "
+                + ", ".join(sorted(missing_use_case_fields))
+            )
+        has_use_case_schema = present_use_case_fields == USE_CASE_GOLD_COLUMNS
         has_eligibility = "score_eligible" in reader.fieldnames
         for row in reader:
             seq_id = (row.get("seq_id") or "").strip()
@@ -86,11 +105,41 @@ def load_order_gold_key(
             event = (row.get("event") or "").strip()
             if event not in ORDER_EVENTS:
                 raise ValueError(f"Unsupported gold event for {seq_id}: {event!r}")
+            use_case_labels = {}
+            if has_use_case_schema:
+                use_case_role = (row.get("use_case_role") or "").strip()
+                use_case_stage = (row.get("use_case_stage") or "").strip()
+                use_case_binding_status = (row.get("use_case_binding_status") or "").strip()
+                if use_case_role not in ORDER_ROLES:
+                    raise ValueError(f"Unsupported or missing use_case_role for {seq_id}: {use_case_role!r}")
+                if use_case_stage not in ORDER_STAGES:
+                    raise ValueError(f"Unsupported or missing use_case_stage for {seq_id}: {use_case_stage!r}")
+                if use_case_binding_status not in ORDER_BINDING_STATUSES:
+                    raise ValueError(
+                        f"Unsupported or missing use_case_binding_status for {seq_id}: {use_case_binding_status!r}"
+                    )
+                source_amount = _optional_number(row.get("source_amount"), "source_amount", seq_id)
+                source_currency = (row.get("source_currency") or "").strip() or None
+                source_scale = (row.get("source_scale") or "").strip() or None
+                source_qualifier = (row.get("source_qualifier") or "").strip() or None
+                if source_amount is not None and (source_currency is None or source_scale is None):
+                    raise ValueError(f"A disclosed source amount for {seq_id} requires source_currency and source_scale")
+                use_case_labels = {
+                    "use_case_role": use_case_role,
+                    "use_case_stage": use_case_stage,
+                    "use_case_binding_status": use_case_binding_status,
+                    "use_case_conditions": (row.get("use_case_conditions") or "").strip() or None,
+                    "source_amount": source_amount,
+                    "source_currency": source_currency,
+                    "source_scale": source_scale,
+                    "source_qualifier": source_qualifier,
+                }
             gold_rows.append({
                 "split": split, "split_code": split_code, "seq_id": seq_id,
                 "symbol": symbol, "event": event,
                 "value_inr": _optional_number(row.get("value_inr"), "value_inr", seq_id),
                 "execution_months": _optional_number(row.get("execution_months"), "execution_months", seq_id),
+                **use_case_labels,
             })
     counts = Counter(row["split_code"] for row in gold_rows)
     if not only_loaded and counts != Counter(EXPECTED_SCORED_ROWS_BY_SPLIT):
@@ -99,6 +148,51 @@ def load_order_gold_key(
         raise ValueError("The selected manifest sample contains no score-eligible gold rows")
     return gold_rows
 
+
+
+def _normalized_source_label(value: Any, aliases: dict[str, str]) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    normalized = " ".join(str(value).strip().casefold().replace("_", " ").split())
+    return aliases.get(normalized, normalized)
+
+
+def _source_amount_matches(prediction: dict[str, Any], gold: dict[str, Any]) -> bool:
+    """Compare the disclosed amount in its source currency and scale, without FX conversion."""
+    actual = prediction.get("order_amount")
+    expected = gold.get("source_amount")
+    if expected is None:
+        return actual is None
+    try:
+        actual_decimal = Decimal(str(actual))
+        expected_decimal = Decimal(str(expected))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    if not actual_decimal.is_finite() or actual_decimal != expected_decimal:
+        return False
+    currency_aliases = {
+        "₹": "inr", "rs": "inr", "inr": "inr", "rupee": "inr", "rupees": "inr",
+        "$": "usd", "us$": "usd", "usd": "usd", "€": "eur", "eur": "eur",
+        "£": "gbp", "gbp": "gbp",
+    }
+    scale_aliases = {
+        "": "unit", "units": "unit", "ones": "unit", "k": "thousand", "thousands": "thousand",
+        "lac": "lakh", "lacs": "lakh", "lakhs": "lakh", "cr": "crore", "crores": "crore",
+        "mn": "million", "mln": "million", "bn": "billion",
+    }
+    qualifier_aliases = {
+        "approx": "approximate", "approximately": "approximate", "about": "approximate", "~": "approximate",
+        "at least": "lower_bound", "more than": "lower_bound", "over": "lower_bound", "exceeding": "lower_bound",
+        "up to": "upper_bound", "less than": "upper_bound", "below": "upper_bound",
+    }
+    return (
+        _normalized_source_label(prediction.get("currency_code"), currency_aliases)
+        == _normalized_source_label(gold.get("source_currency"), currency_aliases)
+        and _normalized_source_label(prediction.get("amount_unit") or "unit", scale_aliases)
+        == _normalized_source_label(gold.get("source_scale") or "unit", scale_aliases)
+        and _normalized_source_label(prediction.get("amount_qualifier"), qualifier_aliases)
+        == _normalized_source_label(gold.get("source_qualifier"), qualifier_aliases)
+    )
 
 
 def _optional_numbers_match(actual, expected, tolerance: float, relative: bool) -> bool:
@@ -151,6 +245,31 @@ def evaluate_order_predictions(
         )
         event_ok = predicted_event == gold["event"]
         is_order = gold["event"] == "new_order"
+        use_case_enabled = "use_case_role" in gold
+        predicted_role = prediction.get("role") if prediction_status in {"ok", "needs_review"} else None
+        direction_ok = predicted_role == gold.get("use_case_role") if use_case_enabled else None
+        stage_ok = (
+            prediction.get("stage") == gold.get("use_case_stage")
+            if use_case_enabled else None
+        )
+        binding_status_ok = (
+            prediction.get("binding_status") == gold.get("use_case_binding_status")
+            if use_case_enabled else None
+        )
+        conditions_ok = (
+            _field_text(prediction.get("stage_conditions")) == _field_text(gold.get("use_case_conditions"))
+            if use_case_enabled else None
+        )
+        source_amount_ok = _source_amount_matches(prediction, gold) if use_case_enabled else None
+        use_case_row_ok = (
+            event_ok and direction_ok and stage_ok and binding_status_ok and source_amount_ok
+            and _optional_numbers_match(
+                prediction.get("execution_months"), gold["execution_months"], 0.51, False
+            )
+        ) if use_case_enabled and gold["use_case_role"] == "receives_work" else (
+            event_ok and direction_ok and stage_ok
+            if use_case_enabled else None
+        )
         value_ok = _optional_numbers_match(
             prediction.get("value_inr"), gold["value_inr"], 0.005, True
         ) if is_order else None
@@ -165,6 +284,22 @@ def evaluate_order_predictions(
             "status": prediction.get("status", "missing_prediction"),
             "event_correct": event_ok, "value_correct": value_ok,
             "months_correct": months_ok, "row_correct": row_ok,
+            "use_case_scored": use_case_enabled,
+            "gold_use_case_role": gold.get("use_case_role"),
+            "predicted_role": predicted_role,
+            "direction_correct": direction_ok,
+            "stage_correct": stage_ok,
+            "binding_status_correct": binding_status_ok,
+            "conditions_correct": conditions_ok,
+            "source_amount_correct": source_amount_ok,
+            "use_case_row_correct": use_case_row_ok,
+            "gold_source_amount": gold.get("source_amount"),
+            "predicted_source_amount": prediction.get("order_amount"),
+            "gold_source_currency": gold.get("source_currency"),
+            "gold_source_scale": gold.get("source_scale"),
+            "gold_source_qualifier": gold.get("source_qualifier"),
+            "gold_use_case_binding_status": gold.get("use_case_binding_status"),
+            "gold_use_case_conditions": gold.get("use_case_conditions"),
             "gold_value_inr": gold["value_inr"],
             "predicted_value_inr": prediction.get("value_inr"),
             "gold_execution_months": gold["execution_months"],
@@ -183,6 +318,20 @@ def evaluate_order_predictions(
         retained = sum(row["retained"] for row in order_rows)
         value_correct = sum(row["value_correct"] is True for row in order_rows)
         months_correct = sum(row["months_correct"] is True for row in order_rows)
+        use_case_rows = [row for row in rows if row["use_case_scored"]]
+        incoming_rows = [row for row in use_case_rows if row["gold_use_case_role"] == "receives_work"]
+        predicted_incoming_rows = [
+            row for row in use_case_rows
+            if row["predicted_event"] == "new_order" and row["predicted_role"] == "receives_work"
+        ]
+        incoming_tp = sum(row["gold_use_case_role"] == "receives_work" for row in predicted_incoming_rows)
+        incoming_precision = incoming_tp / len(predicted_incoming_rows) if predicted_incoming_rows else None
+        incoming_recall = incoming_tp / len(incoming_rows) if incoming_rows else None
+        incoming_f1 = (
+            2 * incoming_precision * incoming_recall / (incoming_precision + incoming_recall)
+            if incoming_precision is not None and incoming_recall is not None and incoming_precision + incoming_recall
+            else None
+        )
         return {
             "rows": total,
             "new_order_rows": len(order_rows),
@@ -191,6 +340,36 @@ def evaluate_order_predictions(
             "real_order_retention_pct": 100 * retained / len(order_rows) if order_rows else None,
             "new_order_value_accuracy_pct": 100 * value_correct / len(order_rows) if order_rows else None,
             "new_order_months_accuracy_pct": 100 * months_correct / len(order_rows) if order_rows else None,
+            "use_case_rows": len(use_case_rows),
+            "incoming_award_rows": len(incoming_rows),
+            "incoming_award_retention_pct": 100 * incoming_recall if incoming_recall is not None else None,
+            "incoming_award_precision_pct": 100 * incoming_precision if incoming_precision is not None else None,
+            "incoming_award_recall_pct": 100 * incoming_recall if incoming_recall is not None else None,
+            "incoming_award_f1_pct": 100 * incoming_f1 if incoming_f1 is not None else None,
+            "direction_accuracy_pct": (
+                100 * sum(row["direction_correct"] is True for row in use_case_rows) / len(use_case_rows)
+                if use_case_rows else None
+            ),
+            "stage_accuracy_pct": (
+                100 * sum(row["stage_correct"] is True for row in use_case_rows) / len(use_case_rows)
+                if use_case_rows else None
+            ),
+            "binding_status_accuracy_pct": (
+                100 * sum(row["binding_status_correct"] is True for row in use_case_rows) / len(use_case_rows)
+                if use_case_rows else None
+            ),
+            "conditions_match_pct": (
+                100 * sum(row["conditions_correct"] is True for row in use_case_rows) / len(use_case_rows)
+                if use_case_rows else None
+            ),
+            "source_amount_accuracy_pct": (
+                100 * sum(row["source_amount_correct"] is True for row in incoming_rows) / len(incoming_rows)
+                if incoming_rows else None
+            ),
+            "use_case_row_accuracy_pct": (
+                100 * sum(row["use_case_row_correct"] is True for row in use_case_rows) / len(use_case_rows)
+                if use_case_rows else None
+            ),
         }
 
     by_split = {

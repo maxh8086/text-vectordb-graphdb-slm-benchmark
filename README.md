@@ -2,7 +2,42 @@
 
 ## Executive summary
 
-**Did the listed company win work, how much was it worth, and when must it finish?** We tested three ways to give a small language model the information it needs to answer those questions. Plain text gives it the whole filing. Vector search selects passages with similar meaning. Graph search uses keywords and the filing’s structure to find relevant sections and table rows.
+**Did the listed company receive a commercial order or award, what amount and currency did the filing disclose, and what delivery or contract timeline was stated?** This is an extraction and rough order-book sizing use case—not a forecast of realized revenue, margin, execution success, or final collected value. We compare three ways to provide filing evidence to a small language model: plain text reads the whole filing, vector search selects semantically similar passages, and graph search uses keywords and filing structure.
+
+```mermaid
+flowchart TD
+    A["Same source filing"] --> T["Plain text: read all extracted pages"]
+    A --> V["Vector DB: select passages by meaning"]
+    A --> G["Graph DB: select passages by keywords and filing structure"]
+    T --> P["Extract direction, milestone, disclosed amount, and timelines"]
+    V --> P
+    G --> P
+    P --> S["Compare with the same source-reviewed gold labels"]
+```
+
+### Problem statement and expected outcome: incoming order-award disclosures
+
+The target is to identify **commercial work coming to the listed company**, not every filing containing the word “order.” First establish who is buying and who will perform the work. Keep orders **received/awarded to the listed company**; exclude orders the listed company places with suppliers and contracts it awards to another party. Court, tax, regulatory, and other non-commercial orders are negative examples. An order-book total or update is not a newly received individual order and must be labeled separately.
+
+Use the following keyword tiers to prioritize and label the gold set. Keywords are retrieval/review cues, not sufficient proof on their own; the filing must establish the listed company’s role and the actual milestone.
+
+| Priority | Documented keywords | Gold-label treatment |
+|---|---|---|
+| **A — highest precision** | Letter of Award (LoA), award/receipt of order, work order, purchase order, bagged order, bagged contract, order win | Prioritize as confirmed incoming commercial awards when the listed company is the recipient. Add look-alike court and tax orders as contextual negatives. |
+| **B — tender and agreement stages** | LOI, L1/lowest bidder, concession agreement, Power Purchase Agreement (PPA) | Label the actual stage separately: tender/bid, L1 selection, LOI, agreement signed, or confirmed award. Record binding status and explicit conditions. Do not count a tender or L1 result as a confirmed order without evidence that it was awarded/secured/signed as applicable. |
+| **C — optional sector terms** | EPC contract, commercial operations, Ministry of Defence (MoD), procurement order, supply contract, multi-year deal, digital-transformation contract, managed-services agreement | Include varied sectors and contextual negatives. Count as an incoming award only when the source explicitly describes an award, receipt, securing, or signing event and the listed company is the recipient. |
+
+**Gold-set and scoring conditions**
+
+- Assign each filing a direction/role (listed company receives work, buys work, awards work to another party, or neither), a commercial/non-commercial label, and an event milestone/status. Preserve B-stage distinctions rather than collapsing a bid, L1 selection, conditional LOI, signed agreement, and confirmed award into one `new_order` label. Keep order-book updates distinct from new awards.
+- For a disclosed amount, capture the **source-stated numeric value, currency, and scale/unit** (for example, `1,369`, `INR`, `crore`) and preserve its qualifier (`approximate`, `at least`, `exceeding`, or range). Normalize formatting for numeric comparison only; do not convert everything to INR as the primary gold value. A missing amount is missing, not zero. Currency conversion is a separate optional aggregation step; do not add unlike currencies without an explicit FX basis.
+- Amount evidence citations are **not an acceptance criterion for this use case**. The value should be available for audit, but amount scoring checks the captured number/currency/scale/qualifier against the gold label. Event evidence can still be retained for traceability and error diagnosis; it must not substitute for correct direction or milestone classification.
+- Capture delivery/execution timeline separately from contract tenure. Delivery timing is medium priority; contract period is low priority. Do not treat warranty, maintenance, defect-liability, or contract tenure as delivery time. Capture physical units/quantity/capacity when disclosed, especially when no contract amount is stated; when an amount is stated, units are supplementary and lowest priority.
+- Report priority-A incoming-award precision/recall and direction errors prominently. Report B-stage milestones separately, then amount/currency/scale/qualifier accuracy, delivery-timeline accuracy, contract-period accuracy, and optional physical-unit coverage. Combined-row accuracy should be defined against these use-case fields and their priorities, not as an opaque all-fields-equal score.
+
+**Expected output:** a source-grounded, reviewable table of incoming commercial awards with recipient/direction, milestone and status, disclosed amount in its original currency and scale (plus qualifier), delivery timeline, contract period, and optional physical units. This is for a rough disclosed-order-quantum estimate across filings. It is not an assertion that the full amount will be recognized as revenue or realized after execution.
+
+**Alignment note:** the existing V5 `evaluation_key.csv` and saved INR-value/combined-row scores were built for an earlier scoring contract (including INR-normalized amount comparison). They are useful historical results but do **not** fully measure this revised objective. The evaluator now supports optional `use_case_role`, `use_case_stage`, `use_case_binding_status`, `use_case_conditions`, `source_amount`, `source_currency`, `source_scale`, and `source_qualifier` gold columns and reports direction, milestone, binding-status, conditions, source-amount, incoming-award precision/recall/F1, and core-row metrics when those labels are present. Before claiming the benchmark answers this problem statement, review the gold set for direction and B-stage milestones, populate those source-verified labels, and rerun the benchmark. Do not infer labels from model output or interpret a prior INR-accuracy score as source-amount capture.
 
 **Graph search got four more filings fully right than either alternative** in the saved 25-filing Gemma run. The clearest difference was delivery time. Graph and plain text tied on identifying the event and matching the amount, but graph matched all 21 execution periods in the answer key, compared with 17 for plain text. Graph also made more follow-up searches.
 
@@ -31,6 +66,18 @@ With **drafting**, a smaller model proposes text that the main model checks befo
 
 The answer key identifies 21 of the 25 filings as new orders. For those 21, a fully correct answer must match the event, amount and execution time, including when a value is absent. For the other four, only the event counts.
 
+```mermaid
+flowchart TD
+    A{"Does the event match the gold label?"} -->|No| F["Row does not pass"]
+    A -->|Yes| B{"Is the gold event a new order?"}
+    B -->|No| P["Row passes"]
+    B -->|Yes| C{"Do both INR amount and execution months match?"}
+    C -->|Yes| P
+    C -->|No| F
+```
+
+For example, a correct new-order label and amount still do not pass the row if the filing gives a completion duration and the prediction leaves it blank. Contract tenure is scored separately.
+
 An earlier 25-filing check recorded **64%** fully correct for plain text and **88%** for graph. In the saved run, plain text scored **72%** (up 8 percentage points) and graph stayed at **88%**. Plain-text execution-time accuracy went from 76.2% to 81.0%. These are observations from small runs, not a controlled test of individual prompt changes. To measure the effect of any one change, rerun the same filings with the same model and settings, switching only that change on and off. The full benchmark has 150 filings, 149 eligible for scoring.
 
 ### Why a correct number could look wrong
@@ -43,21 +90,66 @@ We also found answer-quality issues beyond numbers: event direction can be rever
 
 ### 1. Chain-of-thought prompting: make the decision easier to check
 
-Chain-of-thought prompting breaks a difficult question into smaller decisions. In V5, we made those decisions visible as separate answers rather than asking for a longer explanation. We also ask the model to read the same evidence a second time independently. The second prompt highlights three common mistakes: confusing the buyer with the supplier, losing a qualification on the amount, and treating a maintenance term as a delivery deadline.
+Chain-of-thought prompting breaks a difficult question into smaller decisions. In V5, we made those decisions visible as separate answers rather than asking for a longer explanation. An optional second pass asks the model to read the same evidence independently. The second prompt highlights three common mistakes: confusing the buyer with the supplier, losing a qualification on the amount, and treating a maintenance term as a delivery deadline.
 
 **Example:** Compare “Nivara placed an order with Orion” with “Nivara received an order from Orion.” Both contain the word *order*. The revised prompt asks which company will do the work. In the first sentence Nivara is buying; only the second reports a win for Nivara. Recording the company’s role separately makes a reversed decision easier to spot. The short explanation in the report is not a transcript of the model’s private reasoning.
 
+```mermaid
+flowchart TD
+    A{"Which direction does the order go?"}
+    A -->|"Nivara placed an order with Orion"| B["Orion does the work; Nivara is buying"]
+    A -->|"Nivara received an order from Orion"| C["Nivara does the work; Nivara received the order"]
+    B --> D["Not an incoming order for Nivara"]
+    C --> E["Check whether the award stage qualifies as a new order"]
+```
+
 ### 2. Grounding: show where the answer came from
 
-Grounding means tying a claim to evidence in the filing. We ask for an exact quote supporting the event and check it against the cited passage. Previously, a useful quote could appear only beside the general explanation. The revised prompt tells the model to attach it directly to the event. If that evidence is missing, the report flags the answer for review and still scores the fields it returned.
+Grounding means tying a claim to evidence in the filing. The model must cite a short source excerpt under `event` for every label, including non-order disclosures. For example, an appointment notice should cite the filing’s appointment wording, not the model’s explanation that it is not an order. If no valid `event` citation is returned, the pipeline can recover a literal excerpt for a narrow set of explicit source patterns, such as a received work order or a consolidated order-book update. It keeps the original citations and does not change the event label. If it cannot find supporting wording, the answer still needs review; review status does not replace accuracy scoring.
 
 **Example:** “Estimated contract value exceeding ₹240 crore” supports a **lower bound**, not an exact price. The revised prompt separates the number (`240`), currency (`INR`), scale (`crore`) and meaning (`more than`). A reviewer can now see whether the model dropped “exceeding.” Matching a quote proves the words are there; it does not prove the model understood them.
 
-### 3. ReAct: look again when the answers disagree
+```mermaid
+flowchart TD
+    A["Source: Estimated contract value exceeding ₹240 crore"] --> B["Extract 240, INR, crore, and lower bound"]
+    B --> C["Code converts the stated lower bound to ₹2.4 billion"]
+    C --> D["Keep the source quote and qualifier; do not report an exact price"]
+```
 
-ReAct stands for **reason and act**. Here the action is a targeted search within the same filing. If the two readings disagree, the event lacks a supporting quote, or a citation fails validation, the model identifies what needs checking and suggests search terms. The system searches once, then asks the model to resolve disputed facts using the original and newly found passages. It compares the candidate answers rather than automatically accepting the last one.
+### 3. ReAct: plan a follow-up search when evidence is uncertain
 
-**Example:** One reading reports 18 months and another reports five years. A search for “completion” and “maintenance” might find “complete within 18 months and maintain for five years after completion.” The follow-up prompt asks for **18 months to finish** and **five years of maintenance**. If the filing only mentions maintenance, the model should leave execution time blank. This gives it a chance to recover missing context, at the cost of extra calls. The search counts above measure that work, not how many answers it fixed.
+The planner proposes **what to search for, not what to predict**. Its structured output contains search phrases and field names, not a model thinking trace. The follow-up stays within the same filing:
+
+1. **Trigger.** After the first extraction (and optional independent second pass), the pipeline checks for conflicting answers, a missing event quote, invalid citations, or unresolved numeric evidence such as an unverified amount or a duration quote that could not be reconciled.
+2. **Plan and search.** The model sees the candidate fields and short decision notes and suggests up to four literal phrases. The pipeline adds field-specific terms, deduplicates them, and uses at most 12 terms for one search. Vector and graph runs use their filing-scoped retrievers; plain text ranks the filing passages it already has.
+3. **Recheck.** The pipeline merges the retrieved and original passages and, when there is evidence to review, asks the model once to resolve the disputed facts. It ranks the resulting answer alongside the earlier candidates using evidence checks; the last answer does not automatically win.
+
+```mermaid
+flowchart TD
+    A["Extract fields and check citations"] --> B{"Conflict or evidence issue?"}
+    B -->|No| G["Rank available candidates"]
+    B -->|Yes| C["Plan search phrases for disputed fields"]
+    C --> D["Search once within the same filing"]
+    D --> E{"Merged evidence available?"}
+    E -->|Yes| F["Recheck fields using original and retrieved passages"]
+    F --> G
+    E -->|No| G
+    C -.->|Planning fails| G
+    D -.->|Search fails| G
+    F -.->|Recheck fails| G
+    G --> H["Return the best candidate and record diagnostics"]
+```
+
+**Worked example (illustrative, not a measured result):**
+
+| Step | What happens |
+|---|---|
+| Extract and check | With the optional second pass enabled, one candidate reports **60 execution months** from a five-year maintenance clause; the other leaves execution time blank. The conflict triggers a follow-up. |
+| Plan | The planner flags `duration_value` and `contract_period` and proposes phrases such as “time period by which the order is to be executed” and “maintenance after completion.” It does not choose a duration. |
+| Search | The filing-local search finds a table row: “Complete within 18 months and maintain for five years after completion.” |
+| Recheck | With both clauses visible, the model can cite the row and return `execution_months = 18` and `contract_period = "5 years"`. The rechecked answer is ranked against the earlier candidates. If no completion period is stated, execution time should remain blank. |
+
+**Trade-off:** The planner can find wording that fixed keywords miss, but a triggered follow-up can add two model calls (planning and adjudication), plus retrieval and a larger evidence prompt. Search can return irrelevant passages, and a recheck can still disagree with a correct first answer. In the saved Gemma run `d69befcab0554b558c4479af4acc143b`, planning alone took about **91 seconds of 39 minutes** across the three methods (about **4%** of processing time). Search counts and timings show cost, not how many rows planning fixed. To measure its contribution, compare model-generated planning against field-specific search terms with the same model, corpus, gold key, and retry budget; report corrected rows, regressions, and elapsed time. Skipping the planner for known fields is a proposed test, not current behavior.
 
 ### Other rules we added to the prompts
 
@@ -88,6 +180,69 @@ The Qwen 3.5 preset disables thinking for both preflight and filing classificati
 The Vector DB path uses `sentence-transformers/all-MiniLM-L6-v2` by default. To override it, set `TRANSFORMERS_EMBEDDING_MODEL_ID` to a full Hugging Face Sentence Transformers model ID before running model setup. Changing the embedding model selects a separate Chroma collection.
 
 All three paths label the reported order value as `exact` (stated without qualification), `approximate`, `lower_bound`, `upper_bound`, `range`, or `other`. “Estimated” is explicitly classified as `approximate`. This label describes the filing's wording, not independent verification of the amount. A range has no single numeric amount; an undisclosed amount has no qualifier. Numeric order amounts keep their parsed value for conversion and scoring; prediction traces and HTML reports display the amount to two decimal places (for example, `87.1` as `87.10`) without changing the verbatim source quote. The current gold key scores INR-normalized value with a 0.5% relative tolerance, but does not label source currency or qualifier, so it cannot independently measure whether qualifiers such as `approximate` or `lower_bound` were extracted correctly.
+
+## V5 solution design and workflow
+
+### Solution architecture: what each component does
+
+```mermaid
+flowchart LR
+    PDF["Filing PDFs and manifest"] --> Pages["Page text with OCR fallback"]
+    Pages --> Plain["Plain Text evidence: pages in order"]
+    Pages --> Parse["Structured parsing: sections, paragraphs, table rows"]
+    Parse --> Kuzu["Kùzu: filing structure and source passages"]
+    Kuzu --> Graph["Graph DB evidence: keyword-ranked passages"]
+    Kuzu --> Embed["Sentence Transformers: embed source passages"]
+    Embed --> Chroma["Chroma: search passage embeddings"]
+    Chroma --> Vector["Vector DB evidence: similarity-ranked passages"]
+    Plain --> Extract["Shared Ollama extraction and evidence checks"]
+    Graph --> Extract
+    Vector --> Extract
+    Extract --> Score["Score each method separately"]
+    Gold["Independent gold key"] --> Score
+    Score --> Reports["JSON diagnostics and HTML comparison"]
+```
+
+1. **Input and parsing.** Validate the manifest and PDF hashes. Extract page text, using OCR when needed. The structured path also identifies sections, paragraphs, and table rows and keeps page provenance so results can be traced to the filing.
+2. **Evidence selection.** Plain Text supplies page text in order. Graph DB ranks candidate passages from the current filing in Kùzu. Vector DB embeds those same graph passages and uses Chroma to retrieve similar passages within that filing. Chroma is not a separate source of filing facts.
+3. **Extraction and validation.** Each method calls the same Ollama model independently. The model returns structured fields and source quotes. The pipeline checks citations, applies numeric checks and conversions, and can run the bounded [ReAct follow-up](#3-react-plan-a-follow-up-search-when-evidence-is-uncertain) when evidence is disputed or unresolved.
+4. **Scoring and reporting.** Compare predictions with the independent gold key, which is not given to the model. New-order rows need the correct event, INR amount, and execution months; for other events, only the event is required. The final report preserves per-filing predictions, citations, scores, and timing so each difference can be investigated.
+
+### Run workflow: what happens in order
+
+```mermaid
+flowchart TD
+    A["Validate manifest and prepare evidence stores"] --> B["For each method and filing, select evidence"]
+    B --> C["Extract fields and check citations and numbers"]
+    C --> D{"Follow-up needed?"}
+    D -->|Yes| E["Plan, search within the filing, and recheck if possible"]
+    D -->|No| F["Save the selected prediction and diagnostics"]
+    E --> F
+    F --> G["Score each completed method against the same gold key"]
+    G --> H["Compare accuracy and cost; export JSON and HTML"]
+```
+
+### Evidence methods: what differs and what to compare
+
+| Method | What the model sees before any follow-up | Strength | Trade-off |
+|---|---|---|---|
+| **Plain Text** | Page text in order, subject to the shared evidence budget | No search ranking can filter out a passage before prompt budgeting | Longer filings can consume more context; flattening a table can obscure which label belongs to which value |
+| **Vector DB** | Passages ranked by similarity to the query | Can find relevant wording even when it does not match the query literally | Requires an embedding index; a similar-looking passage can outrank the row with the exact answer |
+| **Graph DB** | Keyword-ranked paragraphs and table rows from the filing's graph | Preserves source structure and can find explicit labels such as “time period by which the order is to be executed” | Requires graph ingestion; unusual wording can rank poorly if it does not match the search terms |
+
+**Example:** A filing mentions a **five-year maintenance term** in its opening paragraph and an **18-month completion deadline** in a table. Plain Text has no initial search step, but the table relationship may be less clear in page text. Vector DB can find a paraphrase of the deadline, but might rank the maintenance paragraph higher. Graph DB can surface the labeled table row if the search terms match. In all three cases, the correct extraction is **18 execution months** and **five years of contract tenure**. These are possible behaviors, not claims that one method always wins.
+
+For a fair comparison, hold the model, prompt, gold key, and run settings fixed. Compare combined row accuracy, field errors, and order retention first; then compare tokens, elapsed time, and memory. If methods disagree, check whether the decisive passage reached each model call before attributing the error to retrieval.
+
+### Which method is best suited to this use case?
+
+**Vector DB is the best current choice for the next pilot of stock-exchange filing extraction.** The task is to identify incoming orders and extract their value and completion time from filings that use different wording. Similarity search can surface relevant passages across those variations, and Vector DB had the highest combined row accuracy in the saved full Gemma comparison. This is a pilot recommendation, not a production sign-off.
+
+- **Pick Vector DB when combined accuracy is the priority.** In the latest saved full run, rescored on the current gold key, it led on combined row accuracy: **97/149 (65.1%)**, versus **96/149 (64.4%)** for Graph DB and **92/149 (61.7%)** for Plain Text. A one-row lead over Graph DB is not enough to declare a general winner.
+- **Pick Plain Text as the baseline or simplest option.** It avoids building an evidence index and had the shortest per-method processing time in that same run (11.1 minutes versus 12.5 for Vector DB and 15.4 for Graph DB, excluding shared setup). Prefer it when that simplicity matters more than the observed accuracy difference, or when you want to check whether retrieval omitted a passage.
+- **Pick Graph DB when labeled table rows and filing structure are especially important.** Test it on the filings where structure is expected to help; keep it over Vector DB only if those gains justify the extra processing time for your workload.
+
+**Production recommendation:** None of the three met the 95% combined row-accuracy target in this run. Keep Vector DB as the leading candidate for the next controlled comparison, and keep Plain Text as the baseline. Use results from the same gold key to confirm the choice before deploying.
 
 ## V5 local benchmark
 
@@ -156,6 +311,16 @@ The saved full Gemma run `d69befcab0554b558c4479af4acc143b`, rescored on the cur
 
 **Status: Full results pending.** A dash means not yet reported, not zero. Keep partial runs in the executive summary. Fill in a row only after accounting for all 150 filings and scoring the 149 eligible cases against the same answer key.
 
+### Sections to update after all full runs
+
+Once all four model configurations have completed Plain Text, Vector DB, and Graph DB (12 comparisons), review the saved JSON and HTML reports. Confirm that each run accounts for all 150 filings and scores the 149 eligible cases against the same gold key. Check for differences in model settings, code version, and hardware before comparing runs.
+
+- [ ] **Run record and [quality targets](#which-combinations-met-the-quality-targets):** Record report IDs, model settings, code and gold-key versions, and exceptions. Fill the results table and mark which combinations met both quality targets.
+- [ ] **[Executive summary](#executive-summary):** Lead with the full-run findings. Keep small-sample results clearly labeled as historical rather than mixing them with full-run scores.
+- [ ] **[Gemma extraction audit](#gemma-extraction-audit) and [observations](#what-explained-the-differences):** Compare the extraction fix with the pre-change baseline on the same gold key. Record corrected and regressed rows, accuracy and runtime changes, and unresolved cases. Attribute a change to the fix only when other relevant settings were held constant.
+- [ ] **[Method choice](#which-method-is-best-suited-to-this-use-case) and [final recommendation](#final-recommendation):** Revisit the provisional Vector DB recommendation using all full runs. Explain the accuracy, retention, and runtime trade-offs, and state explicitly if no combination is ready for production.
+- [ ] **Status:** Replace the pending status only after the reports, tables, and recommendations have been reviewed.
+
 **Run record:** Dates and report IDs: — · Hardware: — · Model tags and drafting settings: — · Prompt/code version: — · Context limit: — · Corpus and answer-key versions: — · Exceptions or failed filings: —
 
 ### Which combinations met the quality targets?
@@ -176,6 +341,19 @@ The targets are **at least 95% fully correct filings** and **at least 98% of rea
 | LFM3-Omni 2B | Plain text | — | — | — | — | — | — | — | — |
 | LFM3-Omni 2B | Vector DB | — | — | — | — | — | — | — | — |
 | LFM3-Omni 2B | Graph DB | — | — | — | — | — | — | — | — |
+
+### Model review and recommendation for this use case
+
+**Gemma 4 E4B draft is the only model configuration with saved full-corpus V5 results and is the recommended baseline for the next filing-extraction pilot.** It has not been shown to beat Qwen or LFM3-Omni. This review applies only to this benchmark: identifying incoming orders in stock-exchange filings and extracting their INR value and execution duration. It is not a general model ranking.
+
+| Model configuration | Available full-corpus evidence | Recommendation |
+|---|---|---|
+| Gemma 4 E4B draft | The latest saved full run, rescored against the current gold key, scored **92/149 (61.7%)** on Plain Text, **97/149 (65.1%)** on Vector DB, and **96/149 (64.4%)** on Graph DB. | Use as the measured baseline. Pair it with Vector DB for the next pilot; the one-row lead over Graph DB is provisional, and none of the methods met the 95% accuracy target. |
+| Qwen 3.5 9B without draft | No comparable full V5 result saved. | Run first as the challenger to Gemma; compare models on each matched retrieval method rather than comparing their best scores from different methods. |
+| Qwen 3.5 9B with draft | No comparable full V5 result saved. | Compare with non-draft Qwen for accuracy, regressions, elapsed time, and memory. Attribute differences to drafting only if the main model, quantization, and other settings match. |
+| LFM3-Omni 2B | No comparable full V5 result saved. | Evaluate as a smaller alternative. Prefer it only if measured savings justify any quality trade-off for this task. |
+
+To name a winner, compare all four configurations on the same 149 eligible rows, with the same gold key, evidence method, and extraction settings. Compare combined row accuracy and real-order retention first, then review rate, elapsed time, and memory. Keep the historical Gemma run separate from any rerun with the new evidence-validation code.
 
 ### What explained the differences?
 

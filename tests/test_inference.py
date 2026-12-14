@@ -74,6 +74,7 @@ class OllamaClassificationTests(unittest.TestCase):
         }]
         result = {
             "event": "other", "role": "awards_work", "stage": "not_applicable",
+            "binding_status": "not_applicable", "stage_conditions": None,
             "order_amount": None, "amount_qualifier": None, "amount_unit": None,
             "currency_code": None, "duration_value": None, "duration_unit": None,
             "currency": None, "unit_price": None, "order_quantity": None,
@@ -89,15 +90,20 @@ class OllamaClassificationTests(unittest.TestCase):
             classification, "_generate_structured_response",
             return_value=(json.dumps(result), payload, "test-model"),
         ) as generate:
-            classification.classify_order_filing(
+            prediction = classification.classify_order_filing(
                 document, evidence, model="test-model", base_url="http://localhost:11434",
             )
 
+        self.assertEqual(prediction["binding_status"], "not_applicable")
+        self.assertIsNone(prediction["stage_conditions"])
         prompt = generate.call_args_list[0].args[0]
         self.assertIn("direction of work", prompt)
         self.assertIn("placed purchase orders on Orion Supplies", prompt)
         self.assertIn("awarded an LOA to Kestrel Services", prompt)
         self.assertIn("received a purchase order from Orion Supplies", prompt)
+        self.assertIn("Amount citations are optional", prompt)
+        self.assertIn("L1/tender is not a confirmed award", prompt)
+        self.assertIn("material conditions explicitly stated in the filing", prompt)
         self.assertIn("If a differently worded filing does not match these examples", prompt)
         self.assertIn("if the listed company's role remains unclear", prompt)
         self.assertEqual(len(generate.call_args_list), 1)
@@ -289,6 +295,45 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["currency_code"], "INR")
         self.assertEqual(prediction["amount_qualifier"], "lower_bound")
         self.assertEqual(prediction["value_inr"], 18_000_000_000)
+
+    def test_event_citation_recovery_requires_label_specific_source_text(self):
+        cases = (
+            ("HPL", "new_order", "receives_work", "HPL Electric & Power Limited has received Work Order", True),
+            ("GULPOLY", "new_order", "receives_work", "the Company has been allocated additional quantity for ethanol supply", True),
+            ("NBCC", "other", "neither", "NBCC (India) Limited has successfully sold 111 residential units", True),
+            ("NMDC", "other", "neither", "appointment of Shri Vivek as Director (Commercial) on the Board of the Company", True),
+            ("JASH", "results_or_order_book", "neither", "The total consolidated order book position of the company", True),
+            ("JASH", "other", "neither", "The total consolidated order book position of the company", False),
+            ("HPL", "new_order", "receives_work", "HPL said Orion has received a work order", False),
+        )
+        for symbol, event, role, text, supported in cases:
+            with self.subTest(symbol=symbol, event=event, text=text):
+                document = {"symbol": symbol, "seq_id": "1", "filing_id": "one", "split": "test"}
+                note = text if symbol in {"HPL", "JASH"} else "The filing reports a company update."
+                result = {
+                    "event": event, "role": role,
+                    "stage": "contract_signed" if event == "new_order" else "not_applicable",
+                    "order_amount": None, "amount_qualifier": None, "amount_unit": None,
+                    "currency_code": None, "duration_value": None, "duration_unit": None,
+                    "currency": None, "unit_price": None, "order_quantity": None,
+                    "capacity": None, "contract_period": None, "decision_note": note,
+                    "evidence": [{"field": "decision_note", "source_node_id": "page-1", "verbatim_quote": note}],
+                }
+                evidence = [{**document, "node_id": "page-1", "label": "Page", "page": 1, "text": text}]
+                response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
+                with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
+                    classification.requests, "post", return_value=response
+                ):
+                    prediction = classification._classify_once(document, evidence, "test-model", "http://localhost:11434")
+                self.assertEqual(prediction["event"], event)
+                self.assertEqual(prediction["status"], "ok" if supported else "needs_review")
+                self.assertEqual(prediction["citations"][0]["field"], "decision_note")
+                if supported:
+                    recovered = prediction["citations"][1]
+                    self.assertEqual((recovered["field"], recovered["source_node_id"]), ("event", "page-1"))
+                    self.assertIn(recovered["verbatim_quote"], text)
+                else:
+                    self.assertEqual(len(prediction["citations"]), 1)
 
     def test_grounding_rejects_capacity_and_recovers_conflicting_or_missing_fields(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}

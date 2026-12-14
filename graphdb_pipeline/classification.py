@@ -27,6 +27,8 @@ ORDER_ROLES = {"receives_work", "awards_work", "neither"}
 ORDER_STAGES = {"l1_declared", "loa_received", "contract_signed", "empanelment", "ppa", "other", "not_applicable"}
 
 
+ORDER_BINDING_STATUSES = {"confirmed", "pending", "conditional", "unknown", "not_applicable"}
+
 
 EVIDENCE_FIELDS = {"event", "role", "stage", "value_inr", "execution_months", "order_amount", "amount_qualifier", "amount_unit", "currency_code", "duration", "currency", "unit_price", "order_quantity", "capacity", "contract_period", "decision_note"}
 
@@ -48,6 +50,39 @@ def _normalise_quote_text(text: str) -> str:
 def _quote_in_text(quote: str, text: str) -> bool:
     needle = _normalise_quote_text(quote)
     return bool(needle) and needle in _normalise_quote_text(text)
+
+
+def _recover_event_citation(
+    event: str, role: str, document: dict[str, str], evidence: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Recover only explicit, label-specific wording from a supplied source passage."""
+    issuer = re.escape(document["symbol"])
+    subject = rf"\b(?:{issuer}\b(?:[ \t]+(?:[A-Z][A-Za-z]*|&|\([A-Za-z]+\))){{0,5}}|(?i:the\s+company|we))\s+"
+    if event == "new_order" and role == "receives_work":
+        pattern = subject + (
+            r"(?i:(?:(?:has|have)\s+(?:received|secured)\s+(?:(?:a|an|the)\s+)?"
+            r"(?:work\s+order|purchase\s+order|notification\s+of\s+award|letter\s+of\s+award)\b"
+            r"|has\s+been\s+allocated\s+additional\s+quantity\s+for\s+[^.;\n]{1,55}?\bsupply\b))"
+        )
+    elif event == "results_or_order_book" and role == "neither":
+        pattern = r"(?i:\b(?:total\s+)?consolidated\s+order\s+book\s+position\s+of\s+the\s+company\b)"
+    elif event == "other" and role == "neither":
+        pattern = (
+            subject + r"(?i:has\s+(?:successfully\s+)?sold\s+\d[\d,]*\s+residential\s+units\b)"
+            r"|(?i:\bappointment\s+of\s+[^.;]{1,100}?\bas\s+(?:an?\s+)?director(?:\s+\([A-Za-z]+\))?\s+on\s+the\s+board\s+of\s+the\s+company\b)"
+        )
+    else:
+        return None
+    for source in evidence:
+        match = re.search(pattern, source["text"])
+        if match:
+            return {
+                "field": "event", "source_node_id": source["node_id"],
+                "verbatim_quote": match.group().strip(), "valid": True,
+                "symbol": source["symbol"], "seq_id": source["seq_id"], "page": source["page"],
+                "origin": "source_recovery",
+            }
+    return None
 
 
 
@@ -436,7 +471,9 @@ def _classify_once(
             "event": {"type": "string", "enum": sorted(ORDER_EVENTS)},
             "role": {"type": "string", "enum": sorted(ORDER_ROLES)},
             "stage": {"type": "string", "enum": sorted(ORDER_STAGES)},
-            # Printed number and scale word only; code multiplies and converts to INR.
+            "binding_status": {"type": "string", "enum": sorted(ORDER_BINDING_STATUSES)},
+            "stage_conditions": {"type": ["string", "null"]},
+            # Preserve the printed amount and scale; INR conversion is retained only for legacy metrics.
             "order_amount": {"type": ["number", "null"]},
             "amount_qualifier": {"type": ["string", "null"], "enum": [
                 None, "exact", "approximate", "lower_bound", "upper_bound", "range", "other",
@@ -466,7 +503,7 @@ def _classify_once(
             },
         },
         "required": [
-            "event", "role", "stage", "order_amount", "amount_qualifier", "amount_unit", "currency_code",
+            "event", "role", "stage", "binding_status", "stage_conditions", "order_amount", "amount_qualifier", "amount_unit", "currency_code",
             "duration_value", "duration_unit", "currency", "unit_price", "order_quantity",
             "capacity", "contract_period", "decision_note", "evidence",
         ],
@@ -477,18 +514,26 @@ def _classify_once(
                 "supplied passages and return only the requested JSON. Keep decision_note to one concise "
                 "factual sentence of at most 20 words; do not include chain-of-thought or analysis. Return "
                 "the required event citation and at most three additional field-specific citations. "
-                "event=new_order when the company "
-        "receives/is awarded an order or contract, including L1/lowest-bidder, empanelment, and "
-        "PPA cases; use stage to show award maturity. For a new_order, use other if its maturity does not fit a listed stage; use not_applicable only for non-orders. Use results_or_order_book for a results "
+                "event=new_order when the listed company receives work, and role=receives_work only for that direction. "
+                "A keywords (LoA, award/receipt, work order, purchase order, bagged order/contract, order win) are high-priority "
+                "review cues, not proof without role context. B keywords (LOI, L1/lowest bidder, concession agreement, PPA) "
+                "require the actual milestone to be stated; L1/tender is not a confirmed award. C sector terms (EPC, supply, "
+                "procurement, MoD, managed services, multi-year deal) qualify only with an explicit incoming award, securing, "
+                "or signing event. Use stage for the milestone, binding_status for confirmed/pending/conditional/unknown, "
+                "and stage_conditions for concise material conditions explicitly stated in the filing; use not_applicable "
+                "for non-orders and null conditions when none are stated. Do not treat court, tax, regulatory, "
+                "buyer-side purchase, supplier award, or an order-book update as a new incoming order. Use "
+                "not_applicable only for non-orders. Use results_or_order_book for a results "
         "release or periodic order-book update; use other for buyer/awarder transactions, partner "
         "awards, cancellations, progress/completion of an earlier award, or no qualifying order. "
         "role distinguishes receives_work, awards_work, and neither. Do NOT convert or multiply any number. "
         "Extract the explicitly stated order or contract value independently of event, role, and stage, "
         "including earlier awards and buyer-side contracts. Do not substitute aggregate order-book, "
         "revenue, budget, or unrelated figures. When a single monetary figure is stated, return it as "
-        "a number even if it is approximate, a bound, or otherwise qualified. Cite the amount separately; "
-        "a verbatim_quote is only the source wording, while order_amount is the separate numeric "
-        "amount. Preserve the numeric value without rounding or inventing precision; trailing zeros are "
+        "a number even if it is approximate, a bound, or otherwise qualified. "
+        "a verbatim_quote, if supplied, is only the source wording, while order_amount is the separate numeric "
+        "amount. Amount citations are optional and do not determine extraction or scoring; prioritize capturing "
+        "the printed amount, source currency, scale and qualifier. Preserve the numeric value without rounding or inventing precision; trailing zeros are "
         "formatting only (87.1 and 87.10 are the same value). The result display standardizes reported "
         "amounts to two decimal places. order_amount = the number exactly as printed next to the order value "
         "(remove thousands separators only). amount_unit = the scale word printed with it (crore, lakh, "
@@ -499,12 +544,15 @@ def _classify_once(
         "Set amount_qualifier to exact for an unqualified figure, approximate for 'approximately' or 'estimated', "
         "lower_bound for 'exceeding' or 'at least', upper_bound for 'up to', or other for a different qualifier. "
         "Use range with a null order_amount for a range without a single stated figure, and null when no monetary "
-        "order value is disclosed. Preserve the source wording in the decision note and any amount citation. "
+        "order value is disclosed. Preserve the source wording in the decision note; an amount citation is optional. "
         "Return null for amount or duration when there is a range, an estimate band with no single figure, "
         "capacity, tariff, O&M, warranty or PPA tenure, or a calendar date. Do not use an unstated total. "
         "Do not infer missing values. Add an evidence citation with field='event' containing an exact source quote "
-        "that supports the event label. A decision_note citation does not replace the required event citation. "
-        "Quotes for the other fields are optional. "
+        "that supports the event label, even for other or results_or_order_book. Cite the filing's positive "
+        "description of what happened (for example, a director appointment or consolidated order-book update), "
+        "not a sentence you wrote saying it is not a new order. Put this citation first; a decision_note "
+        "citation does not replace it. Use a short contiguous excerpt rather than paraphrasing or joining lines "
+        "that are not adjacent in the source. Quotes for the other fields are optional. "
         "For a new_order only, give currency, unit_price, and order_quantity as stated, or null. "
         "order_quantity is a count of units ordered (for example 2 units or 500 nos), never a project "
         "description or capacity; return null if no count is stated. "
@@ -556,7 +604,7 @@ def _classify_once(
     user_prompt = (
         f"Listed company: {document['symbol']}\nFiling ID: {document['seq_id']}\n\n"
         f"Evidence passages:\n{context}\n\n"
-        "Return event, role, stage, order_amount, amount_qualifier, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
+        "Return event, role, stage, binding_status, stage_conditions, order_amount, amount_qualifier, amount_unit, currency_code, duration_value, duration_unit, currency, unit_price, order_quantity, capacity, contract_period, decision_note, and "
         "evidence citations. Use evidence.field values event, role, stage, order_amount, amount_qualifier, duration, "
         "currency, unit_price, order_quantity, capacity, contract_period, or decision_note. Each citation quote must exactly match its node."
         + (f"\n\n{retry_note}" if retry_note else "")
@@ -607,10 +655,18 @@ def _classify_once(
     required = set(response_schema["required"])
     if isinstance(result, dict):
         result.setdefault("amount_qualifier", None)
+        result.setdefault("binding_status", "unknown")
+        result.setdefault("stage_conditions", None)
     if not isinstance(result, dict) or set(result) != required:
         raise ValueError(f"Model returned an invalid structured result: {result!r}")
-    if result["event"] not in ORDER_EVENTS or result["role"] not in ORDER_ROLES or result["stage"] not in ORDER_STAGES:
-        raise ValueError(f"Model returned an unsupported event, role, or stage: {result!r}")
+    if (
+        result["event"] not in ORDER_EVENTS or result["role"] not in ORDER_ROLES
+        or result["stage"] not in ORDER_STAGES
+        or result["binding_status"] not in ORDER_BINDING_STATUSES
+    ):
+        raise ValueError(f"Model returned an unsupported event, role, stage, or binding status: {result!r}")
+    if result["stage_conditions"] is not None and not isinstance(result["stage_conditions"], str):
+        raise ValueError(f"Model returned invalid stage conditions: {result!r}")
     if not isinstance(result["decision_note"], str) or not isinstance(result["evidence"], list):
         raise ValueError(f"Model returned invalid note or evidence fields: {result!r}")
     for field in ("order_amount", "duration_value"):
@@ -685,6 +741,11 @@ def _classify_once(
             else:
                 amount_check = "unverified_monetary_amount"
 
+    if not any(row["field"] == "event" and row["valid"] for row in citations):
+        recovered_event = _recover_event_citation(result["event"], result["role"], document, evidence)
+        if recovered_event is not None:
+            citations.append(recovered_event)
+
     valid_fields = {_CITATION_ALIASES.get(row["field"], row["field"]) for row in citations if row["valid"]}
     uncited_claims = [] if "event" in valid_fields else ["event"]
     status = "ok"
@@ -739,6 +800,8 @@ def _classify_once(
         "uncited_claims": uncited_claims,
         "role": result["role"],
         "stage": result["stage"],
+        "binding_status": result["binding_status"],
+        "stage_conditions": result["stage_conditions"],
         "stage_warning": stage_warning,
         "value_inr": value_inr,
         "execution_months": execution_months,

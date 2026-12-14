@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### V5 — incoming-order use-case evaluation
+
+- Added an optional use-case gold schema for listed-company role, award stage, binding status, material conditions, source amount, currency, scale, and qualifier. When these labels are present, the evaluator reports direction, stage/status/condition, source-amount, incoming-award precision/recall/F1, and use-case core-row accuracy without INR/FX conversion or an amount-citation gate.
+- Updated the classifier instructions and structured output to treat A/B/C keywords as contextual cues, distinguish pending L1/tender stages from confirmed awards, emit binding status and material conditions, and make amount citations optional.
+- Kept legacy INR-normalized scores available for historical runs and documented that the current gold key does not yet contain the reviewed use-case labels. Gold values are not inferred or backfilled from model output; the source-reviewed key must be extended before new-policy metrics are claimed.
+
+### V5 — event citations
+
+- Ask for a verbatim event citation first, including on non-order disclosures. Recover explicit label-specific excerpts from the supplied passages when possible without relabeling decision notes, changing predictions, or clearing unsupported review flags.
+
 ### V5 — order amount and execution evidence
 
 - Check that extracted amounts appear beside a monetary marker rather than accepting a number anywhere in the filing. A single unambiguous amount quote can correct a conflicting structured number or scale. Generic order-category ranges are not exact values.

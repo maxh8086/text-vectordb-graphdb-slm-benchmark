@@ -137,6 +137,23 @@ python -m unittest discover -s tests -v
 
 ## Final results and observations
 
+See the [changelog](CHANGELOG.md) for the rollback checkpoint and changes to evidence validation.
+
+### Gemma extraction audit
+
+The saved full Gemma run `d69befcab0554b558c4479af4acc143b`, rescored on the current gold key, had these mutually exclusive failures. A new-order row must match event, INR value, and execution months to pass.
+
+| Method | Correct / 149 | Duration only | Value only | Both details | Event only |
+|---|---:|---:|---:|---:|---:|
+| Plain text | 92 (61.7%) | 25 | 18 | 7 | 7 |
+| Vector DB | 97 (65.1%) | 17 | 17 | 6 | 12 |
+| Graph DB | 96 (64.4%) | 22 | 19 | 4 | 8 |
+
+- **L&T (106870219):** All methods treated `300 MW` as ₹300. No exact price was stated; the generic order-category table is not a project quote. This was not specific to vector retrieval.
+- **JKIL (106576875):** The amount citation contained ₹23.60 billion, but the structured value was ₹2.36 billion. A valid, unambiguous monetary quote can now repair such mismatches.
+- **JYOTISTRUC (106871209):** A valid quote stated 18 months from the letter of intent while the duration field was empty. Unambiguous completion quotes can now supply the duration.
+- **3IINFOLTD (106660102):** All methods treated three years of ongoing services as completion time. The corrected gold duration is blank. Wrong-but-populated durations without a decisive citation still need separate review.
+
 **Status: Full results pending.** A dash means not yet reported, not zero. Keep partial runs in the executive summary. Fill in a row only after accounting for all 150 filings and scoring the 149 eligible cases against the same answer key.
 
 **Run record:** Dates and report IDs: — · Hardware: — · Model tags and drafting settings: — · Prompt/code version: — · Context limit: — · Corpus and answer-key versions: — · Exceptions or failed filings: —

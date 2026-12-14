@@ -217,18 +217,25 @@ def _number_in_evidence(number: Any, evidence_texts: list[str]) -> bool:
 
 def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] | None:
     """Recover one explicitly cited amount when the model returned only its verbatim quote."""
-    numbers = re.findall(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?", quote)
+    lowered = quote.casefold()
+    if re.search(r"\border classification\b|\b(?:value|price) band\b", lowered):
+        return None
+    numbers = list(re.finditer(r"(?<![\w.])\d+(?:,\d+)*(?:\.\d+)?", quote))
     if len(numbers) != 1:
         return None
-    lowered = quote.lower()
-    unit_match = re.search(r"\b(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b", lowered)
-    currency_match = re.search(r"\b(INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY)\b", quote, re.I)
+    number = numbers[0]
+    before, after = quote[:number.start()], quote[number.end():]
+    unit_match = re.match(r"\s*(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)\b", after, re.I)
+    currency_pattern = r"(?<!\w)(INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY|Rs\.?|₹|\$|€|£)"
+    currency_match = re.search(currency_pattern + r"\s*$", before, re.I)
+    if currency_match is None:
+        tail = after[unit_match.end():] if unit_match else after
+        currency_match = re.match(r"\s*" + currency_pattern + r"(?!\w)", tail, re.I)
     currency = currency_match.group(1).upper() if currency_match else None
-    if currency is None and re.search(r"\u20b9|\bRs\.?", quote, re.I):
-        currency = "INR"
-    elif currency is None and "$" in quote:
-        currency = "USD"
-    if unit_match is None and currency is None:
+    currency = {"₹": "INR", "RS": "INR", "RS.": "INR", "$": "USD", "€": "EUR", "£": "GBP"}.get(currency, currency)
+    if currency is None and (unit_match is None or not re.search(r"\b(?:crores?|cr|lakhs?|lacs?|lac)\b", unit_match[1], re.I)):
+        return None
+    if unit_match is None and re.match(r"\s*(?:MW|MWh|MVA|GW|kW|%)\b", after, re.I):
         return None
     raw_unit = unit_match.group(1).lower() if unit_match else "unit"
     unit = _UNIT_ALIASES.get(raw_unit, raw_unit)
@@ -240,7 +247,19 @@ def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] 
         else "approximate" if re.search(r"\b(approx(?:imately)?|around|roughly|estimated|estimate)\b", lowered)
         else "exact"
     )
-    return float(numbers[0].replace(",", "")), unit, currency, qualifier
+    return float(number[0].replace(",", "")), unit, currency, qualifier
+
+
+def _duration_from_quote(quote: str) -> tuple[float, str] | None:
+    if not re.search(r"\b(?:execut\w*|complet\w*|deliver\w*|from (?:the )?(?:letter of intent|letter of award|purchase order))\b", quote, re.I):
+        return None
+    if re.search(r"\b(?:maintenance|warranty|tenure|service term|contract period|PPA|O&M)\b", quote, re.I):
+        return None
+    durations = re.findall(r"(?<![\d.])\b(\d+(?:\.\d+)?)(?:\s*\([a-z -]+\))?\s*(day|week|month|year)s?\b", quote, re.I)
+    if len(durations) != 1 or re.search(r"\b\d+(?:\.\d+)?\s*(?:to|[-–])\s*\d", quote, re.I):
+        return None
+    value, unit = durations[0]
+    return float(value), unit.lower() + "s"
 
 
 def _invalid_citations(prediction: dict[str, Any]) -> list[dict[str, Any]]:
@@ -643,29 +662,36 @@ def _classify_once(
             "page": source["page"] if source else None,
         })
 
-    if result["order_amount"] is None and result["amount_qualifier"] != "range":
-        for citation in citations:
-            if citation["field"] not in {"order_amount", "amount_qualifier", "amount_unit", "currency_code"} or not citation["valid"]:
-                continue
-            recovered = _amount_from_quote(citation["verbatim_quote"])
-            if recovered:
-                result["order_amount"], inferred_unit, inferred_currency, inferred_qualifier = recovered
-                result["amount_unit"] = result["amount_unit"] or inferred_unit
-                result["currency_code"] = result["currency_code"] or inferred_currency
-                result["amount_qualifier"] = result["amount_qualifier"] or inferred_qualifier
-                break
+    amount_quotes = [row["verbatim_quote"] for row in citations if row["valid"] and row["field"] in {
+        "order_amount", "value_inr", "amount_qualifier", "amount_unit", "currency_code",
+    }]
+    amount_check = None
+    if result["amount_qualifier"] != "range":
+        quoted = {amount for quote in amount_quotes if (amount := _amount_from_quote(quote)) is not None}
+        if len(quoted) == 1:
+            amount, unit, currency, qualifier = quoted.pop()
+            result.update(order_amount=amount, amount_unit=unit, currency_code=currency or result["currency_code"],
+                          amount_qualifier=result["amount_qualifier"] or qualifier)
+            amount_check = "found"
+        elif result["order_amount"] is not None:
+            # Without a decisive quote, confirm the structured number next to a monetary marker.
+            expected = result["order_amount"], result["amount_unit"] or "unit", result["currency_code"]
+            candidates = quoted or {
+                amount for row in evidence for line in row["text"].splitlines()
+                if (amount := _amount_from_quote(line)) is not None
+            }
+            if any((amount, unit, currency or expected[2]) == expected for amount, unit, currency, _ in candidates):
+                amount_check = "found"
+            else:
+                amount_check = "unverified_monetary_amount"
 
     valid_fields = {_CITATION_ALIASES.get(row["field"], row["field"]) for row in citations if row["valid"]}
-    # Only the event needs a valid quote. Numbers and durations are checked for presence in the text instead.
     uncited_claims = [] if "event" in valid_fields else ["event"]
     status = "ok"
     if "event" not in valid_fields:
         status = "needs_review"
 
     evidence_texts = [row["text"] for row in evidence]
-    amount_check = None
-    if result["order_amount"] is not None:
-        amount_check = "found" if _number_in_evidence(result["order_amount"], evidence_texts) else "number_not_in_text"
     fx = convert_amount_to_inr(
         result["order_amount"] if amount_check == "found" else None,
         result["amount_unit"],
@@ -679,8 +705,17 @@ def _classify_once(
         for field in ("duration_value", "duration_unit", "currency", "unit_price", "order_quantity"):
             result[field] = None
     else:
-        if result["duration_value"] is not None:
+        duration_quotes = [row["verbatim_quote"] for row in citations if row["valid"] and row["field"] in {
+            "duration", "execution_months",
+        }]
+        quoted_durations = {duration for quote in duration_quotes if (duration := _duration_from_quote(quote)) is not None}
+        if len(quoted_durations) == 1:
+            result["duration_value"], result["duration_unit"] = quoted_durations.pop()
+            duration_check = "found"
+        elif result["duration_value"] is not None:
             duration_check = "found" if _number_in_evidence(result["duration_value"], evidence_texts) else "number_not_in_text"
+        if duration_check != "found" and duration_quotes:
+            duration_check = "unresolved_duration_quote"
         execution_months = convert_duration_to_months(
             result["duration_value"] if duration_check == "found" else None,
             result["duration_unit"],
@@ -811,13 +846,23 @@ def _field_conflicts(candidates: list[dict[str, Any]]) -> list[str]:
     return conflicts
 
 
-def _candidate_quality(candidate: dict[str, Any]) -> tuple[int, int, int, int]:
+def _candidate_quality(candidate: dict[str, Any]) -> tuple[int, int, int, int, int]:
     citations = candidate.get("citations", [])
     valid_event = int(any(row.get("field") == "event" and row.get("valid") for row in citations))
     valid = sum(bool(row.get("valid")) for row in citations)
     invalid = sum(not bool(row.get("valid")) for row in citations)
     populated = sum(_candidate_value(candidate, field) is not None for field in _ENSEMBLE_FIELDS)
-    return valid_event, valid, -invalid, populated
+    unresolved = len(_unresolved_numeric_fields(candidate))
+    return valid_event, -unresolved, valid, -invalid, populated
+
+
+def _unresolved_numeric_fields(candidate: dict[str, Any]) -> list[str]:
+    fields = []
+    if candidate.get("amount_check") == "unverified_monetary_amount":
+        fields.append("order_amount")
+    if candidate.get("duration_check") == "unresolved_duration_quote":
+        fields.append("duration_value")
+    return fields
 
 
 def _plan_react_search(
@@ -1030,7 +1075,10 @@ def classify_order_filing(
         not any(row.get("field") == "event" and row.get("valid") for row in candidate.get("citations", []))
         for candidate in candidates
     )
-    needs_react = bool(conflicts or event_quote_missing or any(_invalid_citations(row) for row in candidates))
+    unresolved_fields = list(dict.fromkeys(
+        field for candidate in candidates for field in _unresolved_numeric_fields(candidate)
+    ))
+    needs_react = bool(conflicts or unresolved_fields or event_quote_missing or any(_invalid_citations(row) for row in candidates))
     react_count = 0
     if needs_react:
         try:
@@ -1040,7 +1088,7 @@ def classify_order_filing(
                 telemetry_records=model_response_records,
             )
             planned_fields = list(dict.fromkeys([
-                *conflicts, *planned_fields, *(["event"] if event_quote_missing else []),
+                *unresolved_fields, *conflicts, *planned_fields, *(["event"] if event_quote_missing else []),
             ]))
             for field in planned_fields:
                 search_terms.extend(_REACT_FIELD_TERMS[field])
@@ -1070,7 +1118,7 @@ def classify_order_filing(
                     for candidate in candidates
                 ], ensure_ascii=False)
                 retry_note = (
-                    "Independent candidate answers disagree. Re-check the exact source in the supplied "
+                    "Re-check disputed or unverified extraction fields against the exact source in the supplied "
                     "passages before choosing: " + candidate_summary + ".\n"
                     "Search the newly retrieved passages for the disputed facts. Keep order execution "
                     "separate from contract tenure; preserve the printed amount, currency, unit, and "

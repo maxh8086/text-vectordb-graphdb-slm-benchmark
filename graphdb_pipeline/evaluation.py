@@ -650,7 +650,7 @@ def _label_matches(predicted, label: str) -> bool:
     """A label of none needs a null prediction; any other label must appear in the predicted text."""
     if _field_text(label) == "none":
         return predicted is None
-    if predicted is None:
+    if predicted is None or _field_text(predicted) is None:
         return False
     return _field_text(label) in _field_text(predicted)
 

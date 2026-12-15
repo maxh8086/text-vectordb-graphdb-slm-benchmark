@@ -20,6 +20,15 @@ class EvaluationMetricsTests(unittest.TestCase):
         self.assertEqual(convert_duration_to_months(8, "weeks"), 1.87)
         self.assertEqual(convert_duration_to_months(15, "days"), 0.5)
 
+    def test_extra_field_scoring_handles_missing_predictions_without_type_error(self):
+        scores = score_extra_fields(
+            [{"seq_id": "1", "currency": None, "unit_price": None}],
+            {"1": {"currency": "Rs", "unit_price": "none"}},
+        )
+        self.assertEqual(scores["currency"]["correct"], 0)
+        self.assertEqual(scores["currency"]["labelled"], 1)
+        self.assertEqual(scores["unit_price"]["correct"], 1)
+
     def test_contract_period_scoring_normalizes_format_without_merging_tenures(self):
         for predicted, gold, correct in [
             ("Ten (10) years", "10 years", 1),

@@ -89,6 +89,7 @@ class EvaluationMetricsTests(unittest.TestCase):
         self.assertEqual(result["summary"]["binding_status_accuracy_pct"], 100.0)
         self.assertEqual(result["summary"]["conditions_match_pct"], 100.0)
         self.assertEqual(result["summary"]["use_case_row_accuracy_pct"], 100.0)
+        self.assertEqual(result["summary"]["answer_correctness_pct"], 100.0)
 
     def test_gold_loader_accepts_complete_use_case_labels_and_rejects_partial_schema(self):
         manifest = [{"seq_id": "1", "symbol": "ONE", "split": "testd"}]
@@ -176,6 +177,50 @@ class EvaluationMetricsTests(unittest.TestCase):
         self.assertEqual(summary["react_search_count"], 1)
         self.assertAlmostEqual(summary["citation_field_coverage_pct"], 50.0)
         self.assertEqual(summary["uncited_claim_count"], 1)
+        self.assertEqual(summary["answer_correctness_pct"], 50.0)
+        self.assertEqual(summary["groundedness_proxy_pct"], 50.0)
+        self.assertEqual(summary["citation_correctness_pct"], 50.0)
+        self.assertIsNone(summary["retrieval_recall_at_k_pct"])
+        self.assertIsNone(summary["retrieval_precision_at_k_pct"])
+        self.assertIsNone(summary["retrieval_mrr"])
+        self.assertEqual(summary["retrieval_metric_status"], "not_measured")
+        self.assertIn("Gold relevant-passage annotations", summary["retrieval_metric_note"])
+
+    def test_confusion_matrices_separate_order_identification_value_and_duration_presence(self):
+        gold_rows = [
+            {"split": "testd", "split_code": "d", "seq_id": "1", "symbol": "ONE",
+             "event": "new_order", "value_inr": 100, "execution_months": 12},
+            {"split": "testd", "split_code": "d", "seq_id": "2", "symbol": "TWO",
+             "event": "new_order", "value_inr": None, "execution_months": None},
+            {"split": "testd", "split_code": "d", "seq_id": "3", "symbol": "THREE",
+             "event": "other", "value_inr": None, "execution_months": None},
+            {"split": "testd", "split_code": "d", "seq_id": "4", "symbol": "FOUR",
+             "event": "results_or_order_book", "value_inr": None, "execution_months": None},
+        ]
+        manifest = [
+            {"seq_id": row["seq_id"], "symbol": row["symbol"], "split": row["split"]}
+            for row in gold_rows
+        ]
+        predictions = [
+            {"seq_id": "1", "status": "ok", "event": "new_order", "value_inr": 100, "execution_months": 2},
+            {"seq_id": "2", "status": "ok", "event": "new_order", "value_inr": None, "execution_months": 36},
+            {"seq_id": "3", "status": "ok", "event": "new_order", "value_inr": None, "execution_months": None},
+            {"seq_id": "4", "status": "model_error", "event": None, "value_inr": None, "execution_months": None},
+        ]
+
+        summary = evaluate_order_predictions(gold_rows, predictions, manifest)["summary"]
+        order_matrix = summary["order_identification_confusion_matrix"]["matrix"]
+        value_matrix = summary["value_presence_confusion_matrix"]["matrix"]
+        duration_matrix = summary["duration_presence_confusion_matrix"]["matrix"]
+
+        self.assertEqual(order_matrix["order"]["order"], 2)
+        self.assertEqual(order_matrix["not_order"]["order"], 1)
+        self.assertEqual(order_matrix["not_order"]["unclassified"], 1)
+        self.assertEqual(value_matrix["present"]["present"], 1)
+        self.assertEqual(value_matrix["absent"]["absent"], 1)
+        self.assertEqual(duration_matrix["present"]["present"], 1)
+        self.assertEqual(duration_matrix["absent"]["present"], 1)
+        self.assertEqual(summary["duration_presence_confusion_matrix"]["gold_labels"], ["present", "absent"])
 
 
 if __name__ == "__main__":

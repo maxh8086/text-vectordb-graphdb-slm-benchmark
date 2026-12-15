@@ -75,9 +75,46 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
         self.assertIn("INR order value: <b>6</b> rows", html)
         self.assertIn("Delivery timeline: <b>2</b> rows", html)
         self.assertIn("Top 5 real examples: INR value mismatches", html)
+        self.assertIn("Answer correctness", html)
+        self.assertIn("Order identification matrix", html)
+        self.assertIn("Order-value presence matrix", html)
+        self.assertIn("Execution-duration presence matrix", html)
+        self.assertIn("Gold \\ Predicted", html)
+        self.assertIn("Retrieval Recall@k", html)
+        self.assertIn("Retrieval Precision@k", html)
+        self.assertIn("Retrieval MRR", html)
+        self.assertIn("not measured</b>", html)
+        self.assertIn("Groundedness proxy (exact quote/source match)", html)
+        self.assertIn("not measured without gold relevant-passage annotations and a common K", html)
         self.assertEqual(html.count("<td>CO"), 5)
         self.assertIn("6 INR crore", html)
         self.assertIn("2 INR crore", html)
+
+    def test_dashboard_computes_confusion_matrices_for_saved_rows_without_precomputed_summary(self):
+        gold = [{
+            "split": "testd", "split_code": "d", "seq_id": "1", "symbol": "CO1",
+            "event": "new_order", "value_inr": 100, "execution_months": 12,
+        }]
+        predictions = [{
+            "seq_id": "1", "symbol": "CO1", "status": "ok", "event": "new_order",
+            "retention_event": "new_order", "value_inr": 100, "execution_months": 12,
+            "citations": [],
+        }]
+        result = evaluate_order_predictions(
+            gold, predictions, [{"seq_id": "1", "symbol": "CO1", "split": "testd"}],
+        )
+        for key in (
+            "order_identification_confusion_matrix",
+            "value_presence_confusion_matrix",
+            "duration_presence_confusion_matrix",
+        ):
+            result["summary"].pop(key, None)
+
+        html = _render_order_evaluation(result)
+
+        self.assertIn("Order identification matrix", html)
+        self.assertIn("Order-value presence matrix", html)
+        self.assertIn("Execution-duration presence matrix", html)
 
 
 class OrderPredictionRenderingTests(unittest.TestCase):

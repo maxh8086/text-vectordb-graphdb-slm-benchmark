@@ -366,6 +366,32 @@ Four V5 local notebooks use the same shared extraction, evaluation, and reportin
 
 Check ingestion errors and `context_overflow` before comparing scores. `V5_NUM_CTX` overrides the context for all methods; raising it increases memory use.
 
+## Evaluation metrics and how to interpret them
+
+The run JSON and HTML reports expose the following quality metrics. They are calculated for each evidence method using the same filings and scoring key. Retrieval-ranking metrics are logged as `null` and shown as **Not measured** until relevant-passage labels and a shared `k` are supplied; model-generated citations are not used as retrieval ground truth.
+
+| Metric | How it is retrieved/calculated | Example |
+|---|---|---|
+| **Retrieval Recall@k** | For each filing, compare the top `k` retrieved passages with a human-reviewed set of relevant passage/node IDs. Divide relevant hits in the top `k` by all relevant labels, then aggregate. | Gold `{A, C}`, top 3 `[A, B, C]`: Recall@3 = 2/2 = **100%**. **Not measured yet:** no reviewed passage labels or common `k`. |
+| **Retrieval Precision@k** | Relevant hits in the top `k` divided by `k`; an unfilled result slot counts as non-relevant. Use the same gold labels and `k` as Recall@k. | Gold `{A, C}`, top 3 `[A, B, C]`: Precision@3 = 2/3 = **66.7%**. **Not measured yet** for the same reason. |
+| **Retrieval MRR / rank** | For each filing, use the rank of the first relevant passage: reciprocal rank = `1 / rank`. MRR is the mean across filings; a filing with no relevant result contributes zero. | If the first relevant passage is rank 2, its reciprocal rank is **0.5**. **Not measured yet:** candidates are ranked, but there are no gold relevance judgments to score the ranks against. |
+| **Generation answer correctness** | `answer_correctness_pct` is the task's fully-correct row score: legacy event + required INR amount + execution duration, or the source-amount use-case row score when those gold labels are present. | For an incoming order, a correct event, amount within tolerance, and duration within tolerance make the row correct; one incorrect required field makes it incorrect. |
+| **Groundedness** | `groundedness_proxy_pct` is the percentage of citations whose exact quote matches text in the cited source. This checks source grounding at the string level, not semantic entailment. | A quote `"Rs. 300 crore"` found in its cited passage passes even if it refers to a generic category rather than this project's value. |
+| **Citation correctness** | `citation_correctness_pct` applies the same deterministic quote/source check. Cited-field coverage and uncited-claim counts are also reported; the percentage does not verify that a quote supports its assigned field. | The same quote can pass source matching but be attached to the wrong field; semantic field support is not evaluated. |
+
+### Confusion matrices in both HTML reports
+
+The internal notebook dashboard and saved external HTML report show two count matrices per retrieval method. **Rows are gold labels; columns are model predictions.** The event matrix uses `new_order`, `results_or_order_book`, and `other`; model/extraction failures are shown as `unclassified`. The execution-duration matrix is restricted to gold `new_order` rows and compares **duration present vs absent**, with technical failures again marked `unclassified`.
+
+The report now includes **three separate identification and presence matrices** instead of a single event confusion matrix:
+1. **Order identification matrix:** Compares gold `new_order` vs non-order (`results_or_order_book` or `other`) predictions.
+2. **Order-value presence matrix:** Restricted to gold new-order rows, showing whether a monetary amount was extracted (`present` vs `absent`).
+3. **Execution-duration presence matrix:** Restricted to gold new-order rows, showing whether an execution duration was extracted (`present` vs `absent`).
+
+For example, a 3IINFOLTD-style case with no gold execution duration where the model extracts 36 months from service tenure increments **gold absent → predicted present** in the duration matrix. An OSWALPUMPS-style 12-vs-2 mismatch appears as **present → present** here, with the numeric difference caught by the separate execution-month accuracy percentage.
+
+The current event precision/recall/F1 metrics measure **answer classification**, not retrieval. See [evaluation scoring](./graphdb_pipeline/evaluation.py), the [notebook comparison renderer](./graphdb_pipeline/rendering.py), and the [saved HTML report](./graphdb_pipeline/reporting.py) for the corresponding outputs and caveats.
+
 ## V5 evaluation best practices and lessons from small samples
 
 Treat small-sample runs as diagnostic evidence for improving the pipeline, not as proof of full-corpus accuracy. A 25-filing run is still partial against the 150-manifest / 149-scored-row benchmark. Report accuracy, evidence-review rate, citations, and performance separately; a valid exact quote proves textual grounding, not correct interpretation. Keep model-written decision notes short and evidence-linked. They are generated explanations, not a faithful record of hidden chain-of-thought, and must not override structured fields, source quotes, or reviewed labels.
@@ -424,6 +450,20 @@ The saved full Gemma run `d69befcab0554b558c4479af4acc143b`, rescored on the cur
 - **JKIL (106576875):** The amount citation contained ₹23.60 billion, but the structured value was ₹2.36 billion. A valid, unambiguous monetary quote can now repair such mismatches.
 - **JYOTISTRUC (106871209):** A valid quote stated 18 months from the letter of intent while the duration field was empty. Unambiguous completion quotes can now supply the duration.
 - **3IINFOLTD (106660102):** All methods treated three years of ongoing services as completion time. The corrected gold duration is blank. Wrong-but-populated durations without a decisive citation still need separate review.
+
+#### Expected impact of the recent fixes
+
+The [changelog](CHANGELOG.md) records targeted fixes for failure modes visible in numeric extraction and ingestion. Their expected impact is specific rather than a blanket accuracy increase:
+
+| Enhancement | How it can improve results |
+|---|---|
+| Comma-decimal/OCR amount parsing and amount verification across normalized line breaks | Preserves values such as `386,87` and allows a currency marker split from its amount by PDF line wrapping to verify correctly, reducing numeric false negatives. |
+| Unsupported-scale guard for expanded rupee amounts | Prevents a full rupee figure from being multiplied again as lakh/crore, avoiding a large erroneous INR value. |
+| Role-first schema and role/event consistency check | Reduces direction errors by preventing buyer-side `awards_work` or unrelated `neither` rows from remaining `new_order`; this may correctly reduce false-positive order counts. |
+| Numeric resolution and ReAct short-circuit | Avoids treating already-verified values as unresolved just because multiple hints exist, and avoids an adjudication call when retrieval added no evidence and the candidate is otherwise valid. This primarily reduces redundant calls and protects grounded values; it is not itself proof of higher accuracy. |
+| PDFium rendering and docTR fallback after native PDF parse errors | Can restore usable page evidence for truncated or malformed PDFs, improving downstream retrieval and extraction when OCR recovers the relevant text. |
+
+The supplied execution output is only a progress snapshot: filing **16/150**, CESC (`106870566`), marked `needs_review`. It contains no completed aggregate metrics or before/after comparison, so it does not establish a measured score improvement. The full-run scores above remain the historical baseline; attribute any improvement to these fixes only after a comparable rerun on the same corpus, model/settings, and gold key, with all 150 filings processed and 149 eligible rows scored.
 
 **Status: Full results pending.** A dash means not yet reported, not zero. Keep partial runs in the executive summary. Fill in a row only after accounting for all 150 filings and scoring the 149 eligible cases against the same answer key.
 

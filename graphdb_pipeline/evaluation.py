@@ -47,6 +47,98 @@ def _optional_number(value, field: str, seq_id: str) -> int | float | None:
     return int(number) if number.is_integer() else number
 
 
+def _build_confusion_matrix(
+    rows: list[dict[str, Any]],
+    gold_labels: list[str],
+    predicted_labels: list[str],
+    gold_key: str,
+    predicted_key: str,
+) -> dict[str, Any]:
+    matrix = {
+        gold_label: {predicted_label: 0 for predicted_label in predicted_labels}
+        for gold_label in gold_labels
+    }
+    for row in rows:
+        gold_label = row[gold_key]
+        predicted_label = row[predicted_key]
+        if gold_label not in matrix:
+            raise ValueError(f"Unexpected gold label for {gold_key}: {gold_label!r}")
+        if predicted_label not in predicted_labels:
+            predicted_label = "unclassified"
+        matrix[gold_label][predicted_label] += 1
+    return {
+        "gold_labels": gold_labels,
+        "predicted_labels": predicted_labels,
+        "matrix": matrix,
+    }
+
+
+def compute_confusion_matrices(scored_rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Build order-identification and amount/duration presence matrices from scored rows."""
+    order_identification_rows = [
+        {
+            "gold_order": "order" if row.get("gold_event") == "new_order" else "not_order",
+            "predicted_order": (
+                "unclassified" if row.get("predicted_event") is None
+                else "order" if row.get("predicted_event") == "new_order" else "not_order"
+            ),
+        }
+        for row in scored_rows
+    ]
+    order_rows = [row for row in scored_rows if row.get("gold_event") == "new_order"]
+    value_confusion_rows = [
+        {
+            "gold_presence": (
+                "present" if (
+                    row.get("gold_source_amount") if row.get("use_case_scored") else row.get("gold_value_inr")
+                ) is not None else "absent"
+            ),
+            "predicted_presence": (
+                "unclassified" if row.get("status") not in {"ok", "needs_review"}
+                else "present" if (
+                    row.get("predicted_source_amount") if row.get("use_case_scored")
+                    else row.get("predicted_value_inr")
+                ) is not None else "absent"
+            ),
+        }
+        for row in order_rows
+    ]
+    duration_confusion_rows = [
+        {
+            "gold_presence": "present" if row.get("gold_execution_months") is not None else "absent",
+            "predicted_presence": (
+                "unclassified"
+                if row.get("status") not in {"ok", "needs_review"}
+                else "present" if row.get("predicted_execution_months") is not None else "absent"
+            ),
+        }
+        for row in order_rows
+    ]
+    return {
+        "order_identification_confusion_matrix": _build_confusion_matrix(
+            order_identification_rows,
+            ["order", "not_order"],
+            ["order", "not_order", "unclassified"],
+            "gold_order",
+            "predicted_order",
+        ),
+        "value_presence_confusion_matrix": _build_confusion_matrix(
+            value_confusion_rows,
+            ["present", "absent"],
+            ["present", "absent", "unclassified"],
+            "gold_presence",
+            "predicted_presence",
+        ),
+        "duration_presence_confusion_matrix": _build_confusion_matrix(
+            duration_confusion_rows,
+            ["present", "absent"],
+            ["present", "absent", "unclassified"],
+            "gold_presence",
+            "predicted_presence",
+        ),
+    }
+
+
 
 def load_order_gold_key(
     path: Path,
@@ -379,6 +471,7 @@ def evaluate_order_predictions(
         code: summarize([row for row in scored_rows if row["split_code"] == code])
         for code in ("d", "e", "f")
     }
+    confusion_matrices = compute_confusion_matrices(scored_rows)
     citations = [citation for prediction in predictions for citation in prediction.get("citations", [])]
     valid = sum(bool(citation.get("valid")) for citation in citations)
     model_telemetry = [prediction.get("telemetry", {}) for prediction in predictions]
@@ -418,11 +511,31 @@ def evaluate_order_predictions(
     resource_telemetry = run_telemetry.get("resources", {})
     gpu_telemetry = resource_telemetry.get("gpus", [])
     summary = summarize(scored_rows)
+    quote_validity_pct = 100 * valid / len(citations) if citations else None
+    has_use_case_labels = any(row["use_case_scored"] for row in scored_rows)
     summary.update({
         "event_precision_pct": 100 * event_precision if event_precision is not None else None,
         "event_recall_pct": 100 * event_recall if event_recall is not None else None,
         "event_f1_pct": 100 * event_f1 if event_f1 is not None else None,
-        "quote_validity_pct": 100 * valid / len(citations) if citations else None,
+        **confusion_matrices,
+        "answer_correctness_pct": (
+            summary["use_case_row_accuracy_pct"] if has_use_case_labels
+            else summary["row_accuracy_pct"]
+        ),
+        "groundedness_proxy_pct": quote_validity_pct,
+        "groundedness_proxy_basis": "exact_quote_source_match",
+        "citation_correctness_pct": quote_validity_pct,
+        "citation_correctness_basis": "exact_quote_source_match",
+        "retrieval_recall_at_k_pct": None,
+        "retrieval_precision_at_k_pct": None,
+        "retrieval_mrr": None,
+        "retrieval_k": None,
+        "retrieval_metric_status": "not_measured",
+        "retrieval_metric_note": (
+            "Gold relevant-passage annotations and a common K are not available; "
+            "do not infer retrieval relevance from model-generated citations."
+        ),
+        "quote_validity_pct": quote_validity_pct,
         "valid_citations": valid, "total_citations": len(citations),
         "citation_field_coverage_pct": (
             sum(

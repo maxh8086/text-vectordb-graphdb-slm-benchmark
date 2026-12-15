@@ -6,6 +6,7 @@ from typing import Any
 from html import escape
 
 from graphdb_pipeline import config
+from graphdb_pipeline.evaluation import compute_confusion_matrices
 
 
 def _format_optional(value: Any, format_spec: str) -> str:
@@ -42,6 +43,29 @@ def _top_failure_reasons(rows: list[dict[str, Any]], use_case_profile: bool) -> 
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]
 
 
+def _render_confusion_matrix(title: str, data: dict[str, Any] | None, note: str) -> str:
+    if not data:
+        return ""
+    gold_labels = data.get("gold_labels") or []
+    predicted_labels = data.get("predicted_labels") or []
+    matrix = data.get("matrix") or {}
+    headers = "".join(f"<th>{escape(label)}</th>" for label in predicted_labels)
+    rows = "".join(
+        f"<tr><th>{escape(gold_label)}</th>"
+        + "".join(
+            f"<td>{int((matrix.get(gold_label) or {}).get(predicted_label, 0))}</td>"
+            for predicted_label in predicted_labels
+        )
+        + "</tr>"
+        for gold_label in gold_labels
+    )
+    return (
+        f"<section><h3>{escape(title)}</h3><p>{escape(note)}</p>"
+        "<table style='border-collapse:collapse;width:100%'><thead><tr>"
+        f"<th>Gold \\ Predicted</th>{headers}</tr></thead><tbody>{rows}</tbody></table></section>"
+    )
+
+
 def _render_order_evaluation(result: dict[str, Any]) -> str:
     """Render a theme-aware score dashboard with per-split results and row-level failures."""
     summary = result["summary"]
@@ -67,9 +91,14 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
     def percentage(value):
         return "not available" if value is None else f"{value:.1f}%"
 
-    def metric(label, value, target, color, explanation):
+    def metric(label, value, target, color, explanation, score=False):
         """Render one labeled score card, including its target and pass/fail color."""
-        shown = percentage(value)
+        if value is None and target == "not measured":
+            shown = "not measured"
+        elif score and value is not None:
+            shown = f"{value:.3f}"
+        else:
+            shown = percentage(value)
         return (
             "<div style='padding:12px;background:var(--vscode-editorWidget-background,#f6f8fa);"
             "border:1px solid var(--vscode-panel-border,#d0d7de);border-radius:8px'>"
@@ -106,6 +135,38 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         f"<td>{percentage(stats.get('use_case_row_accuracy_pct') if use_case_profile else stats['row_accuracy_pct'])}</td>"
         f"<td>{percentage(stats.get('incoming_award_recall_pct') if use_case_profile else stats['real_order_retention_pct'])}</td></tr>"
         for code, stats in result["by_split"].items()
+    )
+    fallback_matrices = (
+        compute_confusion_matrices(rows)
+        if rows and any(
+            summary.get(key) is None
+            for key in (
+                "order_identification_confusion_matrix",
+                "value_presence_confusion_matrix",
+                "duration_presence_confusion_matrix",
+            )
+        )
+        else {}
+    )
+    confusion_matrices = (
+        _render_confusion_matrix(
+            "Order identification matrix",
+            summary.get("order_identification_confusion_matrix")
+            or fallback_matrices.get("order_identification_confusion_matrix"),
+            "Compares gold new-order vs non-order filings. Technical failures or missing predictions are unclassified.",
+        )
+        + _render_confusion_matrix(
+            "Order-value presence matrix",
+            summary.get("value_presence_confusion_matrix")
+            or fallback_matrices.get("value_presence_confusion_matrix"),
+            "Restricted to gold new-order rows. Measures whether an amount was present, not numeric value accuracy.",
+        )
+        + _render_confusion_matrix(
+            "Execution-duration presence matrix",
+            summary.get("duration_presence_confusion_matrix")
+            or fallback_matrices.get("duration_presence_confusion_matrix"),
+            "Restricted to gold new-order rows. Measures whether a duration was present, not numeric month correctness.",
+        )
     )
     failures = [
         row for row in rows
@@ -249,10 +310,24 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         f"<b>{summary.get('invalid_structured_response_count', 0)}</b> invalid structured responses.</p>"
         "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px'>"
         + metric(
-            "Use-case core row accuracy" if use_case_profile else "Combined row accuracy",
-            effective_row_accuracy, "reported" if use_case_profile else ">=95%", row_color,
+            "Answer correctness",
+            summary.get("answer_correctness_pct", effective_row_accuracy),
+            "reported" if use_case_profile else ">=95%", row_color,
             "Requires correct direction, milestone/status, disclosed amount and delivery timeline." if use_case_profile
             else "Share of filings with event and needed details all correct.",
+        )
+        + metric(
+            "Retrieval Recall@k", summary.get("retrieval_recall_at_k_pct"), "not measured",
+            "var(--vscode-editor-foreground,#24292f)", summary.get("retrieval_metric_note", "Gold evidence labels are required."),
+        )
+        + metric(
+            "Retrieval Precision@k", summary.get("retrieval_precision_at_k_pct"), "not measured",
+            "var(--vscode-editor-foreground,#24292f)", summary.get("retrieval_metric_note", "Gold evidence labels are required."),
+        )
+        + metric(
+            "Retrieval MRR", summary.get("retrieval_mrr"), "not measured",
+            "var(--vscode-editor-foreground,#24292f)", summary.get("retrieval_metric_note", "Gold evidence labels are required."),
+            score=True,
         )
         + metric(
             "Incoming-award recall" if use_case_profile else "Real-order retention",
@@ -264,13 +339,18 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         + metric("Incoming-award F1" if use_case_profile else "New-order event F1", summary.get("incoming_award_f1_pct") if use_case_profile else summary.get("event_f1_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Balances incoming-award precision and recall." if use_case_profile else "Balances new-order precision and recall.")
         + metric("Legacy INR value accuracy on new orders", summary["new_order_value_accuracy_pct"], "within 0.5%", "var(--vscode-editor-foreground,#24292f)", "Historical INR-normalized score; source currency and qualifier are not scored.")
         + metric("Months accuracy on new orders", summary["new_order_months_accuracy_pct"], "within 0.51", "var(--vscode-editor-foreground,#24292f)", "How often the execution time was close enough.")
+        + metric("Groundedness proxy (exact quote/source match)", summary.get("groundedness_proxy_pct"), "diagnostic", "var(--vscode-editor-foreground,#24292f)", "Exact quote match only; does not judge semantic entailment.")
+        + metric("Citation correctness (exact quote/source match)", summary.get("citation_correctness_pct"), "diagnostic", "var(--vscode-editor-foreground,#24292f)", "Checks source text, not whether the quote supports its cited field.")
         + use_case_metrics
         + "</div><h3>Results by split</h3><table style='border-collapse:collapse;width:100%'><thead><tr>"
         f"<th>Split</th><th>Rows</th><th>Event accuracy</th><th>{escape(split_row_label)}</th><th>{'Incoming-award recall' if use_case_profile else 'Order retention'}</th>"
         f"</tr></thead><tbody>{split_rows}</tbody></table>"
+        f"{confusion_matrices}"
         f"<p>Exact-quote validity: <b>{escape(quote)}</b> (grounding diagnostic, not semantic accuracy). "
         f"Mean per-filing model response: <b>{escape(latency)}</b>. Extraction/model/retrieval errors count as misses "
         "when their gold row is scored; excluded malformed PDFs remain separate.</p>"
+        "<p>Retrieval Recall@k, Precision@k, and MRR are not measured without gold relevant-passage annotations and a common K. "
+        "Groundedness and citation correctness are exact quote-to-source checks, not semantic entailment judgments.</p>"
         "<p>Needs-review status is reported separately from extraction accuracy: a structured event and its values "
         "are scored even when its event citation needs human review. Technical failures remain misses.</p>"
         f"<p>{'Use-case row scoring is active: event direction, milestone, binding status, disclosed amount fields and delivery timeline determine the core score.' if use_case_profile else 'The current row score is legacy: event must match and INR value plus execution months are required for new-order rows.'} "
@@ -483,6 +563,10 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
     """Render quality first, with model and retrieval performance as supporting context."""
     columns = [
         ("Rows scored", "rows", "count", "How many filings were checked."),
+        ("Answer correctness", "answer_correctness_pct", "percent", "Task-specific fully correct row accuracy; uses source-amount use-case scoring when available."),
+        ("Retrieval Recall@k", "retrieval_recall_at_k_pct", "percent", "Not measured: no gold relevant-passage annotations or common K."),
+        ("Retrieval Precision@k", "retrieval_precision_at_k_pct", "percent", "Not measured: no gold relevant-passage annotations or common K."),
+        ("Retrieval MRR", "retrieval_mrr", "score", "Not measured: no gold relevant-passage annotations or common K."),
         ("Combined row accuracy", "row_accuracy_pct", "percent", "How often the event and needed details were all right."),
         ("New-order precision", "event_precision_pct", "percent", "Share of predicted new orders that were real orders."),
         ("New-order recall", "event_recall_pct", "percent", "Share of real new orders that were found."),
@@ -490,6 +574,8 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
         ("Real-order retention", "real_order_retention_pct", "percent", "How many real new orders were spotted."),
         ("New-order value accuracy", "new_order_value_accuracy_pct", "percent", "How often the amount was close enough."),
         ("Execution-month accuracy", "new_order_months_accuracy_pct", "percent", "How often the timeline was close enough."),
+        ("Groundedness proxy (exact quote/source match)", "groundedness_proxy_pct", "percent", "Checks exact quoted text against its source; not semantic entailment."),
+        ("Citation correctness (exact quote/source match)", "citation_correctness_pct", "percent", "Checks exact quoted text against its source; not whether it supports the cited field."),
         ("Exact-quote validity", "quote_validity_pct", "percent", "Whether cited words appear in the filing."),
         ("Cited-field coverage", "citation_field_coverage_pct", "percent", "Average share of cited fields with a valid source quote."),
         ("Needs review", "needs_review_pct", "percent", "Share of predictions that need a human evidence check."),
@@ -521,13 +607,15 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
         for name in names:
             value = summaries[name].get(key)
             if value is None:
-                shown = "Not enough data"
+                shown = "Not measured"
             elif kind == "percent":
                 shown = f"{value:.1f}%"
             elif kind == "seconds":
                 shown = f"{value:.2f} s"
             elif kind == "rate":
                 shown = f"{value:,.1f} tok/s"
+            elif kind == "score":
+                shown = f"{value:.3f}"
             elif kind == "mib":
                 shown = f"{value:,.0f} MiB"
             elif kind == "boolean":
@@ -554,6 +642,9 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
         "(whole text vs vector retrieval vs graph retrieval). Plain text uses a larger context window by design. "
         "Quality is the primary comparison; latency, token throughput, retrieval effort, and hardware use are supporting trade-offs. "
         "Targets: combined row accuracy &gt;=95%; real-order retention &gt;=98%.</p>"
+        "<p>Retrieval Recall@k, Precision@k, and MRR are not measured until gold relevant-passage annotations and a common K are supplied. "
+        "Event precision/recall are answer-classification metrics, not retrieval metrics. Groundedness and citation correctness here are "
+        "exact quote-to-source checks, not semantic entailment judgments.</p>"
         f"<p><b>In plain words:</b> {escape(verdict)}</p>"
         f"<table style='border-collapse:collapse;width:100%'><thead><tr><th>Metric</th>{headers}"
         "<th>What it means</th></tr></thead><tbody>"

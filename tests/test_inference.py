@@ -692,6 +692,121 @@ class OllamaClassificationTests(unittest.TestCase):
             self.assertEqual(prediction["amount_qualifier"], expected_qualifier)
             self.assertEqual(prediction["value_inr"], expected)
 
+    def _classify_amount_case(self, *, text, event_quote, order_amount, unit, currency,
+                              qualifier="approximate", citations=()):
+        document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
+        result = {
+            "event": "new_order", "role": "receives_work", "stage": "contract_signed",
+            "order_amount": order_amount, "amount_qualifier": qualifier,
+            "amount_unit": unit, "currency_code": currency,
+            "duration_value": None, "duration_unit": None, "currency": None,
+            "unit_price": None, "order_quantity": None, "capacity": None,
+            "contract_period": None, "decision_note": event_quote,
+            "evidence": [{
+                "field": "event", "source_node_id": "node-1", "verbatim_quote": event_quote,
+            }, *[{
+                "field": "order_amount", "source_node_id": "node-1", "verbatim_quote": quote,
+            } for quote in citations]],
+        }
+        evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": text}]
+        payload = {"prompt_eval_count": 1, "eval_count": 1}
+        with patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", False), \
+             patch.object(classification.config, "ENSEMBLE_EXTRACTION_PASSES", 1), \
+             patch.object(classification, "_generate_structured_response",
+                          return_value=(json.dumps(result), payload, "test-model")):
+            return classification.classify_order_filing(document, evidence)
+
+    def test_powermech_multi_amount_quote_verifies_approximate_crore_value(self):
+        event_quote = "The company has received an order from a customer."
+        citation = "Aggregating to USD 52,119,109 equivalent to ~ INR 492 Crores* (excluding taxes)"
+        prediction = self._classify_amount_case(
+            text=f"{event_quote}\n{citation}", event_quote=event_quote, order_amount=492,
+            unit="crore", currency="INR", citations=[citation],
+        )
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 492)
+        self.assertEqual(prediction["amount_unit"], "crore")
+        self.assertEqual(prediction["currency_code"], "INR")
+
+    def test_atlantaele_multi_amount_evidence_verifies_decimal_crore_value(self):
+        event_quote = "ATLANTAELE has secured an order worth approximately X285 crore from PSTCL."
+        text = (f"{event_quote} The aggregate order value is approximately X285.15 crore, "
+                "including applicable taxes. Rs 285 cr order")
+        prediction = self._classify_amount_case(
+            text=text, event_quote=event_quote, order_amount=285.15, unit="crore", currency="INR",
+        )
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 285.15)
+        self.assertEqual(prediction["amount_unit"], "crore")
+
+    def test_newgen_repeated_gbp_amount_with_words_verifies_unit_amount(self):
+        event_quote = "NEWGEN has been awarded a contract by a customer."
+        amount_text = ("GBP £1,125,608 (One million, One Hundred and twenty-five thousand, "
+                       "Six hundred eight pounds)")
+        text = f"{event_quote} {amount_text}. Payment terms follow. {amount_text}."
+        prediction = self._classify_amount_case(
+            text=text, event_quote=event_quote, order_amount=1125608, unit="unit", currency="GBP",
+        )
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 1125608)
+        self.assertEqual(prediction["currency_code"], "GBP")
+
+    def test_knrcon_table_header_scale_applies_to_undecorated_decimal_amount(self):
+        event_quote = "KNRCON has been declared the lowest bidder for a four lane road project."
+        text = (f"{event_quote} Construction Cost/Bid Price period & (Rs. In Crores) "
+                "Operation period 1. Construction of Four Lane road 2,163.07 Annuity "
+                "period of 1095 days")
+        prediction = self._classify_amount_case(
+            text=text, event_quote=event_quote, order_amount=2163.07, unit="crore", currency="INR",
+        )
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 2163.07)
+        self.assertEqual(prediction["amount_unit"], "crore")
+        self.assertEqual(prediction["currency_code"], "INR")
+
+    def test_bajel_plus_before_scale_is_read_as_crore(self):
+        event_quote = "The company has received an ultra-mega order."
+        citation = "The combined order value falls under the ultra-mega category (₹400+ Crores)"
+        prediction = self._classify_amount_case(
+            text=f"{event_quote} {citation}", event_quote=event_quote, order_amount=400,
+            unit="crore", currency="INR", qualifier="lower_bound", citations=[citation],
+        )
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 400)
+        self.assertEqual(prediction["amount_unit"], "crore")
+
+    def test_vasconeq_rupee_words_scale_crore_from_amount_in_words(self):
+        event_quote = "The company has received a work order from a state utility."
+        citation = ("Rs. 660.79/- (Rupees Six Hundred & Sixty Crore and Seventy-Nine Lakhs only)")
+        prediction = self._classify_amount_case(
+            text=f"{event_quote} {citation}", event_quote=event_quote, order_amount=660.79,
+            unit="unit", currency="INR", citations=[citation],
+        )
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 660.79)
+        self.assertEqual(prediction["amount_unit"], "crore")
+
+    def test_words_scale_is_not_applied_to_large_rupee_figures(self):
+        event_quote = "The company has received an order from a customer."
+        citation = "Rs. 5,00,00,000/- (Rupees Five Crore only)"
+        prediction = self._classify_amount_case(
+            text=f"{event_quote} {citation}", event_quote=event_quote, order_amount=50000000,
+            unit="unit", currency="INR", citations=[citation],
+        )
+        self.assertEqual(prediction["order_amount"], 50000000)
+        self.assertEqual(prediction["amount_unit"], "unit")
+
+    def test_words_scale_does_not_multiply_already_expanded_thousands(self):
+        event_quote = "The company has received an order from a customer."
+        citation = "Rs. 50,000/- (Rupees Fifty Thousand only)"
+        prediction = self._classify_amount_case(
+            text=f"{event_quote} {citation}", event_quote=event_quote, order_amount=50000,
+            unit="unit", currency="INR", citations=[citation],
+        )
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 50000)
+        self.assertEqual(prediction["amount_unit"], "unit")
+
 
 if __name__ == "__main__":
     unittest.main()

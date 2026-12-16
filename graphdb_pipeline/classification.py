@@ -281,19 +281,37 @@ def _single_number_from_quote(quote: str) -> float | None:
     return float(numbers[0].replace(",", ""))
 
 
-def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] | None:
-    """Extract a single monetary candidate while tolerating number punctuation and separate metadata."""
+_SCALE_RANK = {"thousand": 1, "lakh": 2, "crore": 3}
+
+
+def _header_scale_from_quote(quote: str) -> str | None:
+    """Return the unit of a single table header such as '(Rs. In Crores)', otherwise None."""
+    headers = re.findall(r"\((?:Rs\.?|INR|₹)\s*in\s*(crores?|lakhs?)\)", quote, re.I)
+    if len(headers) != 1:
+        return None
+    return headers[0].lower().rstrip("s")
+
+
+def _amount_candidates_from_quote(quote: str) -> list[tuple[float, str, str | None, str]]:
+    """Return every monetary candidate in a quote as (amount, unit, currency, qualifier)."""
     lowered = quote.casefold()
     if re.search(r"\border classification\b|\b(?:value|price) band\b", lowered):
-        return None
+        return []
     numbers = list(re.finditer(r"(?<!\d)\d+(?:,\d+)*(?:\.\d+)?", quote))
     currency_pattern = r"(?<!\w)(INR|USD|EUR|GBP|AED|OMR|SGD|SAR|JPY|AUD|CAD|CHF|CNY|Rs\.?|₹|\$|€|£)"
     unit_pattern = r"(crores?|cr|lakhs?|lacs?|lac|million|mn|mln|billion|bn|thousand)"
+    qualifier = (
+        "lower_bound" if re.search(r"\b(exceed(?:ing|s)?|at least|more than)\b", lowered)
+        else "upper_bound" if re.search(r"\b(up to|not more than|maximum)\b", lowered)
+        else "approximate" if re.search(r"\b(approx(?:imately)?|around|roughly|estimated|estimate)\b", lowered)
+        else "exact"
+    )
+    header_unit = _header_scale_from_quote(quote)
     candidates = []
     for number in numbers:
         before, after = quote[:number.start()], quote[number.end():]
         unit_match = re.match(
-            r"\s*(?:/\s*-\s*)?(?:[A-Za-z]{1,2}\s+)?" + unit_pattern + r"\b",
+            r"\s*\+?\s*(?:/\s*-\s*)?(?:[A-Za-z]{1,2}\s+)?" + unit_pattern + r"\b",
             after, re.I,
         )
         currency_match = re.search(currency_pattern + r"\s*$", before, re.I)
@@ -303,23 +321,38 @@ def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] 
         has_currency = currency_match is not None
         has_scale = unit_match is not None
         has_slash_amount = bool(re.match(r"\s*/\s*-", after))
+        amount = _numeric_token_value(number[0])
         if not (has_currency or has_scale or has_slash_amount):
+            # Undecorated grouped or decimal figures under a single table header take the header scale.
+            if (
+                header_unit is not None and re.search(r"[.,]", number[0])
+                and not re.match(r"\s*(?:days?|months?|years?|MW|MWh|MVA|GW|kW|%)\b", after, re.I)
+            ):
+                candidates.append((amount, header_unit, "INR", qualifier))
             continue
         if unit_match is None and re.match(r"\s*(?:MW|MWh|MVA|GW|kW|%)\b", after, re.I):
             continue
         currency = _currency_from_quote(currency_match.group(1)) if currency_match else None
         unit = _unit_from_quote(unit_match.group(1)) if unit_match else "unit"
-        candidates.append((_numeric_token_value(number[0]), unit or "unit", currency, number))
-    if len(candidates) != 1:
-        return None
-    amount, unit, currency, _ = candidates[0]
-    qualifier = (
-        "lower_bound" if re.search(r"\b(exceed(?:ing|s)?|at least|more than)\b", lowered)
-        else "upper_bound" if re.search(r"\b(up to|not more than|maximum)\b", lowered)
-        else "approximate" if re.search(r"\b(approx(?:imately)?|around|roughly|estimated|estimate)\b", lowered)
-        else "exact"
-    )
-    return amount, unit, currency, qualifier
+        if (unit or "unit") == "unit" and amount < 1e5:
+            # Scale in words, e.g. '(Rupees Six Hundred Sixty Crore and Seventy-Nine Lakhs only)'.
+            words = re.match(r"\s*(?:/\s*-\s*)?\(\s*(?:Rupees|Rs\.?|INR)(?!\w)[^)]*\)", after, re.I)
+            scales = [
+                _UNIT_ALIASES.get(word.lower(), word.lower())
+                for word in re.findall(r"\b(crores?|lakhs?|lacs?|thousand)\b", words.group(0), re.I)
+            ] if words else []
+            if scales:
+                scale = max(scales, key=lambda item: _SCALE_RANK.get(item, 0))
+                if amount < UNIT_MULTIPLIER[scale]:
+                    unit = scale
+        candidates.append((amount, unit or "unit", currency, qualifier))
+    return candidates
+
+
+def _amount_from_quote(quote: str) -> tuple[float, str, str | None, str | None] | None:
+    """Extract a single monetary candidate while tolerating number punctuation and separate metadata."""
+    candidates = _amount_candidates_from_quote(quote)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _numeric_hint_passages(evidence: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -888,10 +921,9 @@ def _classify_once(
         elif result["order_amount"] is not None:
             # Without a decisive quote, confirm the structured number next to a monetary marker.
             expected = result["order_amount"], result["amount_unit"] or "unit", result["currency_code"]
-            candidates = quoted or {
-                amount for row in evidence
-                if (amount := _amount_from_quote(_normalise_quote_text(row["text"]))) is not None
-            }
+            candidates = set(quoted)
+            for text in [*amount_quotes, *(_normalise_quote_text(row["text"]) for row in evidence)]:
+                candidates.update(_amount_candidates_from_quote(text))
             event_amounts = [
                 amount for row in citations if row["valid"] and row["field"] == "event"
                 and (amount := _amount_from_quote(row["verbatim_quote"])) is not None

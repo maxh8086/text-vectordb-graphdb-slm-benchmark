@@ -1,5 +1,9 @@
 # Changelog
 
+## v5.0.4
+
+- Amount verification accepts multi-amount quotes, `+` before scale, scale in words and table-header scale (POWERMECH, ATLANTAELE, NEWGEN, KNRCON, BAJEL, VASCONEQ). Branch `fix/v5.0.4-post-processing`.
+
 ## Unreleased
 
 - v5.0.3 measurement foundation docs (branch docs/v5.0.3-measurement-docs): scored set, 47b841cb baseline, Plain Text error-cause table, frozen held-out subset, Q4 decision.

@@ -2,7 +2,7 @@
 
 Plan: [concepts_brief.md](concepts_brief.md) (stage table lines 100-110). Updated at every step. Last update: 2026-12-16, S0a1 merged; S0a2 done, stop rule hit (model 11, post-processing 6, event-policy 7, gold 5, input 1); S0a2 PR #4 merged; re-plan approved (post-processing first); R1 v5.0.4 merged (PR #5); R1 simulated re-score done (Text ~124/149 projected, not a run); S0b sheet awaits your decisions.
 
-`Sonnet review (done) -> S0a1 (done, PR #3 merged) -> S0a2 (done; STOP rule hit) -> RE-PLAN (approved) -> R1 post-processing fix (done, PR #5) -> S0b (part 1 done: FX fills A1-A3 + REPL row, v5.0.5; rest awaiting decisions) -> Schema change brief (done, reviewed by substitutes) -> X0 schema decisions (spec drafted, not dispatched; D4/D9/D10 open) -> S0c (queued) -> P0b (queued) -> P0a+G1 (queued, Graph-only failures) -> V1 (gated) -> G2 (gated) -> Q4 (optional)`
+`Sonnet review (done) -> S0a1 (done, PR #3 merged) -> S0a2 (done; STOP rule hit) -> RE-PLAN (approved) -> R1 post-processing fix (done, PR #5) -> S0b (part 1 done: FX fills A1-A3 + REPL row, v5.0.5; rest awaiting decisions) -> Schema change brief (done, reviewed by substitutes) -> X0 schema decisions (PR #7 open; D4 rule proposed, D9/D10 open) -> S0c (queued) -> P0b (queued) -> P0a+G1 (queued, Graph-only failures) -> V1 (gated) -> G2 (gated) -> Q4 (optional)`
 
 | Stage | Status | Branch / PR | Notes |
 | --- | --- | --- | --- |
@@ -15,7 +15,7 @@ Plan: [concepts_brief.md](concepts_brief.md) (stage table lines 100-110). Update
 | S0b part 1: FX fills A1-A3, REPL blank fields row, no-blank-row rule + test | done (gold edits by orchestrator; test/README/CHANGELOG by Haiku, 1 diff correction: coverage test scoped to score_eligible); 88 tests OK | branch fix/v5.0.5-s0b-gold | offline re-score of run 47b841cb: Text 119->121, Vector 111->113, Graph 116->118 (STLTECH, HLEGLAS now correct; SUBEX still wrong: model gives 36 months from 3-year tenure). Remaining S0b rows A4-A10, B1-B8 await decisions |
 | S0b gold FX + event-policy review | sheet ready (Haiku): 10 FX rows + 8 event-policy rows, decision lines blank | PR #4 | output: docs/egm/s0b_gold_review_sheet.md; then your per-row decisions |
 | Schema change brief (replace value_inr with contract_value + ISO currency) | done (Sonnet synthesis, six Haiku reviewers; substitutes for Codex) | - | docs/egm/concepts_brief_schema_change.md; reviewers read parts of the repo, re-check line refs before specs |
-| X0 schema decisions | done (approved by user); D1-D3, D5-D8 applied as recommended; D4, D8a, D9, D10 open (Sonnet prep running); 88 tests OK; uncommitted | docs/v5.0.6-schema-decisions (local, not pushed) | docs/egm/specs/v5.0.6_schema_decisions.md; README and hypothesis wording edited; CHANGELOG v5.0.6 |
+| X0 schema decisions | done (approved by user); D1-D3, D5-D8 applied as recommended; D8a resolved from run JSON (per 3-method run); D4 rule proposed, user to confirm; D9, D10 open; 88 tests OK | docs/v5.0.6-schema-decisions, pushed; [PR #7](https://github.com/maxh8086/text-vectordb-graphdb-slm-benchmark/pull/7) open, not merged; later D8a/D4 edits uncommitted | docs/egm/specs/v5.0.6_schema_decisions.md; README and hypothesis wording edited; CHANGELOG v5.0.6 |
 | S0c baseline re-score + noise band | queued | | |
 | P0a parser structure | queued | | |
 | P0b Schedule III reader | queued | | |

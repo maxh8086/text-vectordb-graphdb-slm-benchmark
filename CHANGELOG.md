@@ -1,5 +1,9 @@
 # Changelog
 
+## v5.0.8
+
+- Run-history page: `{latest_headers}` and `{delta_headers}` were printed as literal text because two `<h2>` strings lacked the f-prefix (scripts/build_run_history.py). Regression asserts added to tests/test_run_history.py. Branch `fix/v5.0.8-run-history-fstring`.
+
 ## v5.0.7
 
 - Gold four-row apply: native amounts for SUBEXLTD (1250000 USD), STLTECH (288000000 USD), HLEGLAS (20560000 EUR) and SEAMEC (new_order, 3250000 USD) in new non-gated `contract_value` and `currency` key columns; ISO `currency_iso` in the fields file; `value_inr` unchanged. Branch `fix/v5.0.7-gold-four-rows`.

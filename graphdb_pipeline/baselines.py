@@ -14,6 +14,7 @@ from graphdb_pipeline.classification import aggregate_model_response_telemetry
 from graphdb_pipeline.classification import classify_order_filing
 from graphdb_pipeline.execution import iter_batched
 from graphdb_pipeline.graph_store import retrieve_order_evidence
+from graphdb_pipeline.order_schema import native_amount
 from graphdb_pipeline.pdf_parsing_v4 import extract_plain_text_pages
 from graphdb_pipeline.rendering import _render_order_predictions
 from graphdb_pipeline.rendering import _render_order_progress
@@ -61,6 +62,12 @@ def _track_method_run(method: str):
                 }
         return wrapped
     return decorate
+
+
+def _with_contract_value(prediction: dict[str, Any]) -> dict[str, Any]:
+    """Add the native contract amount (order_amount x amount_unit, no FX; None if missing) beside value_inr."""
+    prediction["contract_value"] = native_amount(prediction.get("order_amount"), prediction.get("amount_unit"))
+    return prediction
 
 
 def _plain_failure(document: dict[str, str], status: str, error: str, error_type: str = "", telemetry: dict | None = None) -> dict[str, Any]:
@@ -183,13 +190,13 @@ def _run_plain_text_baseline(
         return prediction
 
     for index, prediction in iter_batched(run_documents, process, batch_size):
-        rows[index] = prediction
+        rows[index] = _with_contract_value(prediction)
         if progress is not None:
             detail = prediction.get("error", "")
             if prediction.get("status") == "ok":
                 detail = (
                     f"event={prediction['event']} | role={prediction['role']} | stage={prediction['stage']} | "
-                    f"value_inr={prediction['value_inr']} | execution_months={prediction['execution_months']} | "
+                    f"value_inr={prediction['value_inr']} | contract_value={prediction['contract_value']} | currency={prediction.get('currency_code')} | execution_months={prediction['execution_months']} | "
                     f"valid quotes={prediction['telemetry']['citations_valid']} | "
                     f"{prediction['telemetry']['plain_pages']} pages, {prediction['telemetry']['plain_chars']:,} chars"
                 )
@@ -278,12 +285,13 @@ def _run_vector_baseline(
         return prediction
 
     for index, prediction in iter_batched(prepared, classify, batch_size):
-        rows[index] = prediction
+        rows[index] = _with_contract_value(prediction)
         if progress is not None:
             detail = prediction.get("error", "")
             if prediction.get("status") == "ok":
                 detail = (
                     f"event={prediction['event']} | value_inr={prediction['value_inr']} | "
+                    f"contract_value={prediction['contract_value']} | currency={prediction.get('currency_code')} | "
                     f"execution_months={prediction['execution_months']} | "
                     f"valid quotes={prediction['telemetry']['citations_valid']}"
                 )
@@ -370,13 +378,13 @@ def _run_graph_baseline(
         return prediction
 
     for index, prediction in iter_batched(prepared, classify, batch_size):
-        rows[index] = prediction
+        rows[index] = _with_contract_value(prediction)
         if progress is not None:
             detail = prediction.get("error", "")
             if prediction.get("status") == "ok":
                 detail = (
                     f"event={prediction['event']} | role={prediction['role']} | stage={prediction['stage']} | "
-                    f"value_inr={prediction['value_inr']} | execution_months={prediction['execution_months']} | "
+                    f"value_inr={prediction['value_inr']} | contract_value={prediction['contract_value']} | currency={prediction.get('currency_code')} | execution_months={prediction['execution_months']} | "
                     f"valid quotes={prediction['telemetry']['citations_valid']}"
                 )
                 if prediction.get("stage_warning"):

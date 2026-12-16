@@ -1,11 +1,30 @@
+import tempfile
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
 
+from graphdb_pipeline import classification, config
 from graphdb_pipeline.evaluation import evaluate_order_predictions
 from graphdb_pipeline.rendering import (
     _render_order_evaluation,
     _render_order_predictions,
     _render_vector_prediction_traces,
 )
+
+FX_CSV = "currency,date,inr_per_unit\nUSD,2026-12-01,90.0\n"
+
+
+@contextmanager
+def _fx_table():
+    """Point the classification FX loader at a one-row USD table and reset its cache."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "fx_rates_inr.csv"
+        path.write_text(FX_CSV, encoding="utf-8")
+        with patch.object(config, "FX_RATES_PATH", path), \
+                patch.object(classification, "_FX_TABLE", None), \
+                patch.object(classification, "_FX_DATES", {}):
+            yield
 
 
 class OrderEvaluationRenderingTests(unittest.TestCase):
@@ -45,36 +64,38 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
 
         self.assertIn("<td>not available</td>", html)
         self.assertIn("Real-order retention", html)
-        self.assertNotIn("Five largest INR value mismatches", html)
+        self.assertNotIn("Top 5 real examples", html)
 
     def test_dashboard_ranks_failure_reasons_and_shows_five_largest_amount_examples(self):
         gold = []
         predictions = []
         manifest = []
+        filing_dates = {}
         for index in range(6):
             seq_id = str(index + 1)
             symbol = f"CO{index + 1}"
             gold.append({
                 "split": "testd", "split_code": "d", "seq_id": seq_id, "symbol": symbol,
-                "event": "new_order", "value_inr": 100 * (index + 1),
+                "event": "new_order", "contract_value": 1_000_000 * (index + 1), "currency": "INR",
                 "execution_months": 12,
             })
             predictions.append({
                 "seq_id": seq_id, "symbol": symbol, "status": "ok", "event": "new_order",
-                "retention_event": "new_order", "value_inr": 10_000 * (index + 1),
+                "retention_event": "new_order",
                 "order_amount": 1 * (index + 1), "currency_code": "INR", "amount_unit": "crore",
                 "amount_check": "found", "execution_months": 24 if index < 2 else 12,
                 "decision_note": "Incoming order.", "citations": [],
             })
             manifest.append({"seq_id": seq_id, "symbol": symbol, "split": "testd"})
+            filing_dates[seq_id] = "2026-12-10"
 
         result = evaluate_order_predictions(gold, predictions, manifest)
-        html = _render_order_evaluation(result)
+        html = _render_order_evaluation(result, filing_dates=filing_dates)
 
         self.assertIn("Top common issues", html)
-        self.assertIn("INR order value: <b>6</b> rows", html)
+        self.assertIn("Order value (amount or currency): <b>6</b> rows", html)
         self.assertIn("Delivery timeline: <b>2</b> rows", html)
-        self.assertIn("Top 5 real examples: INR value mismatches", html)
+        self.assertIn("Top 5 real examples: largest order amounts with value mismatches", html)
         self.assertIn("Answer correctness", html)
         self.assertIn("Order identification matrix", html)
         self.assertIn("Order-value presence matrix", html)
@@ -87,17 +108,58 @@ class OrderEvaluationRenderingTests(unittest.TestCase):
         self.assertIn("Groundedness proxy (exact quote/source match)", html)
         self.assertIn("not measured without gold relevant-passage annotations and a common K", html)
         self.assertEqual(html.count("<td>CO"), 5)
-        self.assertIn("6 INR crore", html)
-        self.assertIn("2 INR crore", html)
+        self.assertIn("<td>CO6</td>", html)
+        self.assertNotIn("<td>CO1</td>", html)
+        self.assertIn("6,000,000 INR", html)
+        self.assertIn("60,000,000 INR", html)
+        self.assertIn("fx_estimated: false", html)
+
+    def test_dashboard_ranks_gold_by_converted_amount_and_never_by_raw_amount(self):
+        gold = [
+            {"split": "testd", "split_code": "d", "seq_id": "1", "symbol": "USD1",
+             "event": "new_order", "contract_value": 1_000_000, "currency": "USD", "execution_months": 12},
+            {"split": "testd", "split_code": "d", "seq_id": "2", "symbol": "INR2",
+             "event": "new_order", "contract_value": 5_000_000, "currency": "INR", "execution_months": 12},
+            {"split": "testd", "split_code": "d", "seq_id": "3", "symbol": "XYZ3",
+             "event": "new_order", "contract_value": 9_000_000_000, "currency": "XYZ", "execution_months": 12},
+            {"split": "testd", "split_code": "d", "seq_id": "4", "symbol": "NOAMT4",
+             "event": "new_order", "contract_value": None, "currency": None, "execution_months": 12},
+        ]
+        predictions = [
+            {"seq_id": str(index), "symbol": symbol, "status": "ok", "event": "new_order",
+             "retention_event": "new_order", "order_amount": 1, "amount_unit": "crore",
+             "currency_code": "INR", "amount_check": "found", "execution_months": 12,
+             "decision_note": "", "citations": []}
+            for index, symbol in ((1, "USD1"), (2, "INR2"), (3, "XYZ3"), (4, "NOAMT4"))
+        ]
+        manifest = [{"seq_id": str(index), "symbol": symbol, "split": "testd"}
+                    for index, symbol in ((1, "USD1"), (2, "INR2"), (3, "XYZ3"), (4, "NOAMT4"))]
+        filing_dates = {str(index): "2026-12-10" for index in range(1, 5)}
+
+        with _fx_table():
+            result = evaluate_order_predictions(gold, predictions, manifest)
+            html = _render_order_evaluation(result, filing_dates=filing_dates)
+
+        positions = [html.index(f"<td>{symbol}</td>") for symbol in ("USD1", "INR2", "XYZ3", "NOAMT4")]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("1,000,000 USD", html)
+        self.assertIn("INR estimate 90,000,000", html)
+        self.assertIn("fx_estimated: true", html)
+        self.assertIn("fx_estimated: false", html)
+        self.assertIn("fx_date 2026-12-01", html)
+        self.assertIn("no_fx_rate", html)
+        self.assertIn("no_amount", html)
+        self.assertNotIn("10,000,000,000", html)
 
     def test_dashboard_computes_confusion_matrices_for_saved_rows_without_precomputed_summary(self):
         gold = [{
             "split": "testd", "split_code": "d", "seq_id": "1", "symbol": "CO1",
-            "event": "new_order", "value_inr": 100, "execution_months": 12,
+            "event": "new_order", "contract_value": 100, "currency": "INR", "execution_months": 12,
         }]
         predictions = [{
             "seq_id": "1", "symbol": "CO1", "status": "ok", "event": "new_order",
-            "retention_event": "new_order", "value_inr": 100, "execution_months": 12,
+            "retention_event": "new_order", "order_amount": 100, "amount_unit": "unit",
+            "currency_code": "INR", "amount_check": "found", "execution_months": 12,
             "citations": [],
         }]
         result = evaluate_order_predictions(

@@ -7,6 +7,27 @@ from typing import Any
 import re
 
 from graphdb_pipeline.evaluation import compute_confusion_matrices
+from graphdb_pipeline.order_schema import native_amount
+from graphdb_pipeline.rendering import format_amount, fx_estimated, native_amount_text
+
+
+def _native_contract_text(record: dict[str, Any]) -> str:
+    """Native amount and currency; uses the recorded contract_value, else order_amount x amount_unit."""
+    amount = record.get("contract_value")
+    if amount is None:
+        amount = native_amount(record.get("order_amount"), record.get("amount_unit"))
+    return native_amount_text(amount, record.get("currency_code"))
+
+
+def _inr_estimate_text(prediction: dict[str, Any]) -> str:
+    """Report-time INR estimate with its FX fields and the fx_estimated flag (False for INR-native)."""
+    value = prediction.get("value_inr")
+    estimate = f"{format_amount(value)} INR" if value is not None else "not available"
+    return (
+        f"{estimate}; fx_rate {prediction.get('fx_rate')}; fx_date {prediction.get('fx_date')}; "
+        f"fx_status {prediction.get('fx_status')}; "
+        f"fx_estimated: {str(fx_estimated(prediction.get('currency_code'), value)).lower()}"
+    )
 
 
 _COMPARISON_METRICS = (
@@ -123,8 +144,7 @@ def _numeric_diagnostics_html(diagnostics: dict[str, Any] | None) -> str:
         f"<td>{_html((attempt.get('model_output') or {}).get('order_amount'))} / "
         f"{_html((attempt.get('model_output') or {}).get('duration_value'))} "
         f"{_html((attempt.get('model_output') or {}).get('duration_unit'))}</td>"
-        f"<td>{_html((attempt.get('postprocessed') or {}).get('order_amount'))} / "
-        f"{_html((attempt.get('postprocessed') or {}).get('value_inr'))} INR; "
+        f"<td>{_html(_native_contract_text(attempt.get('postprocessed') or {}))}; "
         f"{_html((attempt.get('postprocessed') or {}).get('execution_months'))} months</td>"
         "</tr>"
         for attempt in attempts
@@ -142,7 +162,7 @@ def _numeric_diagnostics_html(diagnostics: dict[str, Any] | None) -> str:
         f"<tbody>{rows}</tbody></table></div>"
         + (
             "<h5>Extraction attempts</h5><div class='table-scroll'><table><thead><tr>"
-            "<th>Call</th><th>Raw model amount / duration</th><th>Post-processed amount / INR / months</th>"
+            "<th>Call</th><th>Raw model amount / duration</th><th>Post-processed native amount / months</th>"
             f"</tr></thead><tbody>{attempt_rows}</tbody></table></div>" if attempt_rows else ""
         )
         + ("".join(hint_sections) or "<p>No regex numeric hints were found.</p>")
@@ -197,7 +217,8 @@ def _prediction_html(prediction: dict[str, Any]) -> str:
         f"<tr><th>Role / stage</th><td>{_html(prediction.get('role'))} / {_html(prediction.get('stage'))}</td></tr>"
         f"<tr><th>Reported amount (raw)</th><td>{_html(amount)}</td></tr>"
         f"<tr><th>Execution duration (raw)</th><td>{_html(duration)}</td></tr>"
-        f"<tr><th>Converted amount / duration</th><td>{_html(prediction.get('value_inr'))} INR / {_html(prediction.get('execution_months'))} months</td></tr>"
+        f"<tr><th>Contract amount (native)</th><td>{_html(_native_contract_text(prediction))}</td></tr>"
+        f"<tr><th>INR estimate (FX) / duration</th><td>{_html(_inr_estimate_text(prediction))}; {_html(prediction.get('execution_months'))} months</td></tr>"
         f"<tr><th>Currency, price, quantity, capacity, tenure</th><td>{_html(prediction.get('currency'))}; {_html(prediction.get('unit_price'))}; {_html(prediction.get('order_quantity'))}; {_html(prediction.get('capacity'))}; {_html(prediction.get('contract_period'))}</td></tr>"
         f"<tr><th>Review / conflicts</th><td>{_html(prediction.get('review_needed'))}; {_html(', '.join(prediction.get('conflicting_fields', [])))}</td></tr>"
         f"<tr><th>Evidence volume</th><td>{_html(telemetry.get('initial_evidence_nodes', 0))} nodes / {_html(telemetry.get('initial_evidence_chars', 0))} chars; targeted retrieval {_html(_display_value(telemetry.get('react_retrieval_seconds'), 's'))}</td></tr>"

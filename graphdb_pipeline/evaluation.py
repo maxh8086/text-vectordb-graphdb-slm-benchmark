@@ -7,11 +7,12 @@ from typing import Any
 import csv
 import math
 
-from graphdb_pipeline.classification import (
+from graphdb_pipeline.order_schema import (
     ORDER_BINDING_STATUSES,
     ORDER_EVENTS,
     ORDER_ROLES,
     ORDER_STAGES,
+    native_amount,
     normalize_contract_period,
 )
 
@@ -90,14 +91,14 @@ def compute_confusion_matrices(scored_rows: list[dict[str, Any]]) -> dict[str, d
         {
             "gold_presence": (
                 "present" if (
-                    row.get("gold_source_amount") if row.get("use_case_scored") else row.get("gold_value_inr")
+                    row.get("gold_source_amount") if row.get("use_case_scored") else row.get("gold_contract_value")
                 ) is not None else "absent"
             ),
             "predicted_presence": (
                 "unclassified" if row.get("status") not in {"ok", "needs_review"}
                 else "present" if (
                     row.get("predicted_source_amount") if row.get("use_case_scored")
-                    else row.get("predicted_value_inr")
+                    else row.get("predicted_contract_value")
                 ) is not None else "absent"
             ),
         }
@@ -152,10 +153,10 @@ def load_order_gold_key(
     if not path.is_file():
         raise FileNotFoundError(
             "Gold key is missing. Set ORDER_GOLD_KEY_PATH or place evaluation_key.csv in the selected corpus. "
-            "Required columns: split, seq_id, symbol, event, value_inr, execution_months; "
+            "Required columns: split, seq_id, symbol, event, contract_value, currency, execution_months; "
             "score_eligible is optional for excluded malformed PDFs."
         )
-    required = {"split", "seq_id", "symbol", "event", "value_inr", "execution_months"}
+    required = {"split", "seq_id", "symbol", "event", "contract_value", "currency", "execution_months"}
     manifest_by_id = {row["seq_id"]: row for row in manifest_documents}
     gold_rows = []
     seen_ids = set()
@@ -229,7 +230,8 @@ def load_order_gold_key(
             gold_rows.append({
                 "split": split, "split_code": split_code, "seq_id": seq_id,
                 "symbol": symbol, "event": event,
-                "value_inr": _optional_number(row.get("value_inr"), "value_inr", seq_id),
+                "contract_value": _optional_number(row.get("contract_value"), "contract_value", seq_id),
+                "currency": (row.get("currency") or "").strip() or None,
                 "execution_months": _optional_number(row.get("execution_months"), "execution_months", seq_id),
                 **use_case_labels,
             })
@@ -299,6 +301,31 @@ def _optional_numbers_match(actual, expected, tolerance: float, relative: bool) 
 
 
 
+def _usable_predicted_amount(prediction: dict[str, Any]) -> float | None:
+    """Predicted native amount, or None when the classifier did not verify the amount.
+
+    Only amount_check == "found" counts. A prediction without the amount_check key (old or hand-built
+    fixtures) is treated as usable. fx_status and value_inr are not consulted.
+    """
+    if "amount_check" in prediction and prediction.get("amount_check") != "found":
+        return None
+    return native_amount(prediction.get("order_amount"), prediction.get("amount_unit"))
+
+
+def _native_value_matches(predicted_amount: Any, predicted_currency: Any, gold: dict[str, Any]) -> bool:
+    """Score an order amount on the native basis: no FX, gold contract_value within 0.5% and the same currency.
+
+    Both amounts absent counts as correct; exactly one absent counts as wrong.
+    """
+    gold_amount = gold.get("contract_value")
+    if gold_amount is None and predicted_amount is None:
+        return True
+    return (
+        _optional_numbers_match(predicted_amount, gold_amount, 0.005, True)
+        and predicted_currency == gold.get("currency")
+    )
+
+
 def evaluate_order_predictions(
     gold_rows: list[dict[str, Any]],
     predictions: list[dict[str, Any]],
@@ -362,8 +389,9 @@ def evaluate_order_predictions(
             event_ok and direction_ok and stage_ok
             if use_case_enabled else None
         )
-        value_ok = _optional_numbers_match(
-            prediction.get("value_inr"), gold["value_inr"], 0.005, True
+        predicted_contract_value = _usable_predicted_amount(prediction)
+        value_ok = _native_value_matches(
+            predicted_contract_value, prediction.get("currency_code"), gold
         ) if is_order else None
         months_ok = _optional_numbers_match(
             prediction.get("execution_months"), gold["execution_months"], 0.51, False
@@ -395,8 +423,12 @@ def evaluate_order_predictions(
             "gold_source_qualifier": gold.get("source_qualifier"),
             "gold_use_case_binding_status": gold.get("use_case_binding_status"),
             "gold_use_case_conditions": gold.get("use_case_conditions"),
-            "gold_value_inr": gold["value_inr"],
+            "gold_value_inr": None,  # value_inr left the key in v5.0.11; this field is removed in J7.
             "predicted_value_inr": prediction.get("value_inr"),
+            "gold_contract_value": gold.get("contract_value"),
+            "gold_currency": gold.get("currency"),
+            "predicted_contract_value": predicted_contract_value,
+            "predicted_currency": prediction.get("currency_code"),
             "gold_execution_months": gold["execution_months"],
             "predicted_execution_months": prediction.get("execution_months"),
             "decision_note": prediction.get("decision_note", ""),

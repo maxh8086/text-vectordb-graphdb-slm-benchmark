@@ -380,7 +380,7 @@ def _render_order_evaluation(result: dict[str, Any], filing_dates: dict[str, str
         )
         + metric("Event accuracy", summary["event_accuracy_pct"], "reported", "var(--vscode-editor-foreground,#24292f)", "How often it identified the right kind of event.")
         + metric("Incoming-award F1" if use_case_profile else "New-order event F1", summary.get("incoming_award_f1_pct") if use_case_profile else summary.get("event_f1_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Balances incoming-award precision and recall." if use_case_profile else "Balances new-order precision and recall.")
-        + metric("Legacy INR value accuracy on new orders", summary["new_order_value_accuracy_pct"], "within 0.5%", "var(--vscode-editor-foreground,#24292f)", "Historical INR-normalized score; source currency and qualifier are not scored.")
+        + metric("Native value accuracy on new orders", summary["new_order_value_accuracy_pct"], "within 0.5%", "var(--vscode-editor-foreground,#24292f)", "Historical INR-normalized score; source currency and qualifier are not scored.")
         + metric("Months accuracy on new orders", summary["new_order_months_accuracy_pct"], "within 0.51", "var(--vscode-editor-foreground,#24292f)", "How often the execution time was close enough.")
         + metric("Groundedness proxy (exact quote/source match)", summary.get("groundedness_proxy_pct"), "diagnostic", "var(--vscode-editor-foreground,#24292f)", "Exact quote match only; does not judge semantic entailment.")
         + metric("Citation correctness (exact quote/source match)", summary.get("citation_correctness_pct"), "diagnostic", "var(--vscode-editor-foreground,#24292f)", "Checks source text, not whether the quote supports its cited field.")

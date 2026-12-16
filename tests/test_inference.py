@@ -34,6 +34,21 @@ class InferenceLogFilterTests(unittest.TestCase):
         )))
 
 
+class EvidenceBudgetTests(unittest.TestCase):
+    def test_evidence_character_budget_spreads_across_passages(self):
+        evidence = [
+            {"node_id": f"page-{index}", "text": "abcdef"}
+            for index in range(3)
+        ]
+
+        limited = classification._limit_evidence_chars(evidence, 9)
+
+        self.assertEqual([row["node_id"] for row in limited], ["page-0", "page-1", "page-2"])
+        self.assertEqual([row["text"] for row in limited], ["abc", "abc", "abc"])
+        self.assertLessEqual(sum(len(row["text"]) for row in limited), 9)
+        self.assertEqual(evidence[0]["text"], "abcdef")
+
+
 class LlamaCppClassificationTests(unittest.TestCase):
     def test_preserves_llama_cpp_stop_reason_and_token_counts_on_truncated_json(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1"}
@@ -51,6 +66,7 @@ class LlamaCppClassificationTests(unittest.TestCase):
 
 
 class OllamaClassificationTests(unittest.TestCase):
+    @patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", True)
     def test_prompt_teaches_direction_of_work_and_an_unmatched_wording_fallback(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
         evidence = [{
@@ -59,6 +75,7 @@ class OllamaClassificationTests(unittest.TestCase):
         }]
         result = {
             "event": "other", "role": "awards_work", "stage": "not_applicable",
+            "binding_status": "not_applicable", "stage_conditions": None,
             "order_amount": None, "amount_qualifier": None, "amount_unit": None,
             "currency_code": None, "duration_value": None, "duration_unit": None,
             "currency": None, "unit_price": None, "order_quantity": None,
@@ -74,17 +91,23 @@ class OllamaClassificationTests(unittest.TestCase):
             classification, "_generate_structured_response",
             return_value=(json.dumps(result), payload, "test-model"),
         ) as generate:
-            classification.classify_order_filing(
+            prediction = classification.classify_order_filing(
                 document, evidence, model="test-model", base_url="http://localhost:11434",
             )
 
+        self.assertEqual(prediction["binding_status"], "not_applicable")
+        self.assertIsNone(prediction["stage_conditions"])
         prompt = generate.call_args_list[0].args[0]
         self.assertIn("direction of work", prompt)
         self.assertIn("placed purchase orders on Orion Supplies", prompt)
         self.assertIn("awarded an LOA to Kestrel Services", prompt)
         self.assertIn("received a purchase order from Orion Supplies", prompt)
+        self.assertIn("Amount citations are optional", prompt)
+        self.assertIn("L1/tender is not a confirmed award", prompt)
+        self.assertIn("material conditions explicitly stated in the filing", prompt)
         self.assertIn("If a differently worded filing does not match these examples", prompt)
         self.assertIn("if the listed company's role remains unclear", prompt)
+        self.assertEqual(len(generate.call_args_list), 1)
 
     def test_qwen_requests_visible_json_and_reports_failed_generation(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1"}
@@ -93,6 +116,7 @@ class OllamaClassificationTests(unittest.TestCase):
         for content, error in (("", "no answer"), ('{"event":', "invalid JSON")):
             with self.subTest(content=content), \
                  patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), \
+                 patch.object(classification.config, "MAX_GENERATION_TOKENS", 2048), \
                  patch.object(classification.requests, "post") as post:
                 post.return_value = Mock(ok=True, **{"json.return_value": {
                     "message": {"content": content}, "done_reason": "length",
@@ -103,6 +127,7 @@ class OllamaClassificationTests(unittest.TestCase):
                 payload = post.call_args.kwargs["json"]
                 self.assertIs(payload["think"], False)
                 self.assertEqual(payload["format"]["type"], "object")
+                self.assertEqual(payload["options"]["num_predict"], 2048)
 
     def test_invalid_first_response_keeps_ollama_usage_telemetry(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1"}
@@ -152,6 +177,8 @@ class OllamaClassificationTests(unittest.TestCase):
             },
         }
         with patch.object(classification.config, "RETRIEVAL_NUM_CTX", 8192), patch.object(
+            classification.config, "ENSEMBLE_EXTRACTION_PASSES", 2
+        ), patch.object(
             classification, "_classify_once", side_effect=[first, RuntimeError("token repeat limit reached")]
         ) as classify, patch.object(
             classification, "_plan_react_search", side_effect=RuntimeError("planner unavailable")
@@ -193,7 +220,7 @@ class OllamaClassificationTests(unittest.TestCase):
             **document, "filing_id": "one", "node_id": "page-2", "label": "Page",
             "page": 2, "text": "Time period by which the order is to be executed: 18 months.",
         }]
-        with patch.object(
+        with patch.object(classification.config, "ENSEMBLE_EXTRACTION_PASSES", 2), patch.object(
             classification, "_classify_once", side_effect=[first, independent, final]
         ) as classify, patch.object(
             classification, "_plan_react_search",
@@ -227,6 +254,8 @@ class OllamaClassificationTests(unittest.TestCase):
             (87.1, "INR 87.10 crore"),
             (7.49, "INR 07.49 Crores approx."),
             (30450000, "₹3,04,50,000/- excluding GST"),
+            (386.87, "INR 386,87 Crores"),
+            (1649997420, "Rs. 1,64,99,97,420/-"),
         ):
             with self.subTest(number=number, text=text):
                 self.assertTrue(classification._number_in_evidence(number, [text]))
@@ -240,6 +269,46 @@ class OllamaClassificationTests(unittest.TestCase):
             classification._amount_from_quote(quote),
             (1800.0, "crore", "INR", "lower_bound"),
         )
+
+    def test_amount_parser_handles_indian_separators_slash_and_adjacent_currency(self):
+        self.assertEqual(
+            classification._amount_from_quote("3,26,88,550/-"),
+            (32688550.0, "unit", None, "exact"),
+        )
+        self.assertEqual(
+            classification._amount_from_quote("Approximately Rs.44 Crores Plus Tax"),
+            (44.0, "crore", "INR", "approximate"),
+        )
+        self.assertEqual(classification._currency_from_quote("Rs."), "INR")
+        self.assertEqual(classification._unit_from_quote("crores"), "crore")
+
+    def test_amount_parser_handles_comma_decimals_and_ocr_letters_before_scale(self):
+        self.assertEqual(
+            classification._amount_from_quote("INR 386,87 Crores"),
+            (386.87, "crore", "INR", "exact"),
+        )
+        self.assertEqual(
+            classification._amount_from_quote("t 300 er Crores"),
+            (300.0, "crore", None, "exact"),
+        )
+
+    def test_amount_parser_selects_only_the_money_figure_from_a_mixed_quote(self):
+        self.assertEqual(
+            classification._amount_from_quote(
+                "Order for 10 units valued at Rs.44 Crores, delivery in 12 months"
+            ),
+            (44.0, "crore", "INR", "exact"),
+        )
+
+    def test_numeric_extraction_hints_include_amount_and_duration_context(self):
+        evidence = [{
+            "node_id": "page-1", "page": 1,
+            "text": "Order value Rs.44 Crores. Delivery to be completed within 12 months.",
+        }]
+        hints = classification._numeric_extraction_hints(evidence)
+        self.assertIn("Rs.44 Crores", hints)
+        self.assertIn("12 months", hints)
+        self.assertIn("regex hints", hints)
 
     def test_order_amount_is_recovered_from_its_valid_verbatim_quote(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
@@ -255,7 +324,49 @@ class OllamaClassificationTests(unittest.TestCase):
                 {"field": "amount_qualifier", "source_node_id": "node-1", "verbatim_quote": quote},
             ],
         }
-        evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": quote}]
+        evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1,
+                     "text": quote + ". Delivery to be completed within 12 months."}]
+        response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
+        with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
+            classification.requests, "post", return_value=response
+        ) as post:
+            prediction = classification.classify_order_filing(
+                document, evidence, model="test-model", base_url="http://localhost:11434",
+            )
+
+        model_input = post.call_args_list[0].kwargs["json"]["messages"][-1]["content"]
+        self.assertIn("Regex-located numeric hints", model_input)
+        self.assertIn("Possible time-period passages", model_input)
+        self.assertIn("12 months", model_input)
+        self.assertEqual(prediction["order_amount"], 1800)
+        self.assertEqual(prediction["amount_unit"], "crore")
+        self.assertEqual(prediction["currency_code"], "INR")
+        self.assertEqual(prediction["amount_qualifier"], "lower_bound")
+        self.assertEqual(prediction["value_inr"], 18_000_000_000)
+        diagnostics = prediction["numeric_diagnostics"]
+        self.assertIsNone(diagnostics["model_output"]["order_amount"])
+        self.assertEqual(diagnostics["postprocessed"]["order_amount"], 1800)
+        self.assertTrue(diagnostics["regex_hints"]["amount"])
+        self.assertTrue(diagnostics["attempts"])
+        self.assertIn("model_output", diagnostics["attempts"][0])
+
+    def test_separate_currency_and_scale_quotes_complete_amount_for_inr_conversion(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
+        event_quote = "The company received a work order worth Rs. 44 crores"
+        result = {
+            "event": "new_order", "role": "receives_work", "stage": "contract_signed",
+            "order_amount": None, "amount_qualifier": "exact", "amount_unit": None,
+            "currency_code": None, "duration_value": None, "duration_unit": None,
+            "currency": None, "unit_price": None, "order_quantity": None,
+            "capacity": None, "contract_period": None, "decision_note": event_quote,
+            "evidence": [
+                {"field": "event", "source_node_id": "node-1", "verbatim_quote": event_quote},
+                {"field": "order_amount", "source_node_id": "node-1", "verbatim_quote": "44"},
+                {"field": "currency_code", "source_node_id": "node-1", "verbatim_quote": "Rs."},
+                {"field": "amount_unit", "source_node_id": "node-1", "verbatim_quote": "crores"},
+            ],
+        }
+        evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": event_quote}]
         response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
         with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
             classification.requests, "post", return_value=response
@@ -264,11 +375,236 @@ class OllamaClassificationTests(unittest.TestCase):
                 document, evidence, model="test-model", base_url="http://localhost:11434",
             )
 
-        self.assertEqual(prediction["order_amount"], 1800)
-        self.assertEqual(prediction["amount_unit"], "crore")
+        self.assertEqual(prediction["order_amount"], 44)
         self.assertEqual(prediction["currency_code"], "INR")
-        self.assertEqual(prediction["amount_qualifier"], "lower_bound")
-        self.assertEqual(prediction["value_inr"], 18_000_000_000)
+        self.assertEqual(prediction["amount_unit"], "crore")
+        self.assertEqual(prediction["value_inr"], 440_000_000)
+
+    def test_multiline_currency_and_amount_are_verified_from_normalized_passage(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
+        event_quote = "The company has received a work order."
+        text = f"{event_quote}\nOrder value Rs.\n1,64,99,97,420/-"
+        result = {
+            "event": "new_order", "role": "receives_work", "stage": "contract_signed",
+            "order_amount": 1649997420, "amount_qualifier": "exact",
+            "amount_unit": "unit", "currency_code": "INR",
+            "duration_value": None, "duration_unit": None, "currency": None,
+            "unit_price": None, "order_quantity": None, "capacity": None,
+            "contract_period": None, "decision_note": event_quote,
+            "evidence": [{
+                "field": "event", "source_node_id": "node-1", "verbatim_quote": event_quote,
+            }],
+        }
+        evidence = [{
+            **document, "node_id": "node-1", "label": "Page", "page": 1, "text": text,
+        }]
+        payload = {"prompt_eval_count": 1, "eval_count": 1}
+        with patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", False), \
+             patch.object(classification.config, "ENSEMBLE_EXTRACTION_PASSES", 1), \
+             patch.object(classification, "_generate_structured_response",
+                          return_value=(json.dumps(result), payload, "test-model")):
+            prediction = classification.classify_order_filing(document, evidence)
+
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["order_amount"], 1649997420)
+
+    def test_buyer_side_new_order_is_coerced_and_role_precedes_event_in_schema(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
+        quote = "The company placed a purchase order on a supplier."
+        result = {
+            "event": "new_order", "role": "awards_work", "stage": "contract_signed",
+            "order_amount": None, "amount_qualifier": None, "amount_unit": None,
+            "currency_code": None, "duration_value": None, "duration_unit": None,
+            "currency": None, "unit_price": None, "order_quantity": None,
+            "capacity": None, "contract_period": None, "decision_note": quote,
+            "evidence": [{
+                "field": "event", "source_node_id": "node-1", "verbatim_quote": quote,
+            }],
+        }
+        evidence = [{
+            **document, "node_id": "node-1", "label": "Page", "page": 1, "text": quote,
+        }]
+        payload = {"prompt_eval_count": 1, "eval_count": 1}
+        with patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", False), \
+             patch.object(classification, "_generate_structured_response",
+                          return_value=(json.dumps(result), payload, "test-model")) as generate:
+            prediction = classification._classify_once(document, evidence)
+
+        schema = generate.call_args.args[2]
+        self.assertLess(list(schema["properties"]).index("role"), list(schema["properties"]).index("event"))
+        self.assertLess(schema["required"].index("stage"), schema["required"].index("event"))
+        self.assertEqual(prediction["event"], "other")
+        self.assertEqual(prediction["stage"], "not_applicable")
+
+    def test_expanded_rupee_amount_discards_unsubstantiated_scale(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
+        quote = "Rs. 16,290,315,000"
+        result = {
+            "event": "new_order", "role": "receives_work", "stage": "contract_signed",
+            "order_amount": 16290315000, "amount_qualifier": "exact",
+            "amount_unit": "lakh", "currency_code": "INR",
+            "duration_value": None, "duration_unit": None, "currency": None,
+            "unit_price": None, "order_quantity": None, "capacity": None,
+            "contract_period": None, "decision_note": "Received a work order.",
+            "evidence": [{
+                "field": "order_amount", "source_node_id": "node-1", "verbatim_quote": quote,
+            }],
+        }
+        evidence = [{
+            **document, "node_id": "node-1", "label": "Page", "page": 1,
+            "text": "Received a work order valued at " + quote,
+        }]
+        payload = {"prompt_eval_count": 1, "eval_count": 1}
+        with patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", False), \
+             patch.object(classification, "_generate_structured_response",
+                          return_value=(json.dumps(result), payload, "test-model")):
+            prediction = classification._classify_once(document, evidence)
+
+        self.assertEqual(prediction["amount_unit"], "unit")
+        self.assertEqual(prediction["amount_check"], "found")
+        self.assertEqual(prediction["value_inr"], 16290315000)
+
+    @patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", True)
+    def test_event_citation_recovery_requires_label_specific_source_text(self):
+        cases = (
+            ("HPL", "new_order", "receives_work", "HPL Electric & Power Limited has received Work Order", True),
+            ("GULPOLY", "new_order", "receives_work", "the Company has been allocated additional quantity for ethanol supply", True),
+            ("NBCC", "other", "neither", "NBCC (India) Limited has successfully sold 111 residential units", True),
+            ("NMDC", "other", "neither", "appointment of Shri Vivek as Director (Commercial) on the Board of the Company", True),
+            ("JASH", "results_or_order_book", "neither", "The total consolidated order book position of the company", True),
+            ("JASH", "other", "neither", "The total consolidated order book position of the company", False),
+            ("HPL", "new_order", "receives_work", "HPL said Orion has received a work order", False),
+        )
+        for symbol, event, role, text, supported in cases:
+            with self.subTest(symbol=symbol, event=event, text=text):
+                document = {"symbol": symbol, "seq_id": "1", "filing_id": "one", "split": "test"}
+                note = text if symbol in {"HPL", "JASH"} else "The filing reports a company update."
+                result = {
+                    "event": event, "role": role,
+                    "stage": "contract_signed" if event == "new_order" else "not_applicable",
+                    "order_amount": None, "amount_qualifier": None, "amount_unit": None,
+                    "currency_code": None, "duration_value": None, "duration_unit": None,
+                    "currency": None, "unit_price": None, "order_quantity": None,
+                    "capacity": None, "contract_period": None, "decision_note": note,
+                    "evidence": [{"field": "decision_note", "source_node_id": "page-1", "verbatim_quote": note}],
+                }
+                evidence = [{**document, "node_id": "page-1", "label": "Page", "page": 1, "text": text}]
+                response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
+                with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
+                    classification.requests, "post", return_value=response
+                ):
+                    prediction = classification._classify_once(document, evidence, "test-model", "http://localhost:11434")
+                    if supported:
+                        with patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", False):
+                            baseline = classification._classify_once(document, evidence, "test-model", "http://localhost:11434")
+                        self.assertEqual(baseline["status"], "needs_review")
+                        self.assertEqual(len(baseline["citations"]), 1)
+                        self.assertNotIn("binding_status", baseline)
+                self.assertEqual(prediction["event"], event)
+                self.assertEqual(prediction["status"], "ok" if supported else "needs_review")
+                self.assertEqual(prediction["citations"][0]["field"], "decision_note")
+                if supported:
+                    recovered = prediction["citations"][1]
+                    self.assertEqual((recovered["field"], recovered["source_node_id"]), ("event", "page-1"))
+                    self.assertIn(recovered["verbatim_quote"], text)
+                else:
+                    self.assertEqual(len(prediction["citations"]), 1)
+
+    def test_grounding_rejects_capacity_and_recovers_conflicting_or_missing_fields(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
+        for quote, amount, field, expected_inr, expected_months in (
+            ("Order to develop a 300 MW battery system", 300, "capacity", None, None),
+            ("Order Classification: Significant; Value in ₹ Cr 1,000 to 2,500", 1000, "order_amount", None, None),
+            ("The combined EPC value stands at approximately Rs. 1,369/- crore", 1369, "order_amount", 13_690_000_000, None),
+            ("Order awarded for ₹ 2,360,00,00,000/-", 2_360_000_000, "order_amount", 23_600_000_000, None),
+            ("The company received an order for INR 87.10 crore", 87.1, "event", 871_000_000, None),
+            ("The company received an order for INR 87.10 crore", 88, "event", None, None),
+            ("18 Months from Letter of Intent", None, "duration", None, 18),
+            ("Maintenance for 18 months", None, "duration", None, None),
+        ):
+            with self.subTest(quote=quote):
+                result = {
+                    "event": "new_order", "role": "receives_work", "stage": "contract_signed",
+                    "order_amount": amount, "amount_qualifier": None,
+                    "amount_unit": ("crore" if field == "event" else "unit") if amount is not None else None,
+                    "currency_code": "INR" if amount is not None else None,
+                    "duration_value": None, "duration_unit": None,
+                    "currency": None, "unit_price": None, "order_quantity": None,
+                    "capacity": None, "contract_period": None, "decision_note": "Order received",
+                    "evidence": [{"field": key, "source_node_id": "node-1", "verbatim_quote": quote}
+                                 for key in dict.fromkeys(("event", field))],
+                }
+                text = f"Filed on 12 December. {quote}" if field == "event" else quote
+                evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": text}]
+                response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
+                with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
+                    classification.requests, "post", return_value=response
+                ):
+                    prediction = classification._classify_once(document, evidence, "test-model", "http://localhost:11434")
+                self.assertEqual(prediction["value_inr"], expected_inr)
+                self.assertEqual(prediction["execution_months"], expected_months)
+
+    def test_unverified_amount_triggers_one_targeted_retry_even_with_valid_event(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "1"}
+        evidence = [{"node_id": "node-1", "text": "Order to develop 300 MW"}]
+        first = {
+            "event": "new_order", "status": "ok", "order_amount": 300,
+            "amount_check": "unverified_monetary_amount", "telemetry": {},
+            "citations": [{"field": "event", "valid": True}],
+        }
+        final = {**first, "order_amount": None, "amount_check": None}
+        retriever = Mock(return_value=evidence)
+        with patch.object(classification.config, "ENSEMBLE_EXTRACTION_PASSES", 1), patch.object(
+            classification, "_classify_once", side_effect=[first, final]
+        ) as classify, patch.object(classification, "_plan_react_search", return_value=([], [], {})):
+            prediction = classification.classify_order_filing(document, evidence, evidence_retriever=retriever)
+        retriever.assert_called_once_with(["order value", "contract value", "consideration"])
+        self.assertEqual(classify.call_count, 1)
+        self.assertEqual(prediction["order_amount"], 300)
+        self.assertEqual(prediction["telemetry"]["react_error"], "Targeted evidence search returned no new passages")
+
+    def test_multiple_hints_do_not_override_already_verified_numeric_fields(self):
+        candidate = {
+            "event": "new_order", "order_amount": 44, "duration_value": 12,
+            "amount_check": "found", "duration_check": "found",
+            "numeric_diagnostics": {"regex_hints": {
+                "amount": ["Rs. 44 crore", "aggregate Rs. 52 crore"],
+                "duration": ["delivery in 12 months", "contract term 36 months"],
+            }},
+        }
+        self.assertEqual(
+            classification._unresolved_numeric_fields(candidate),
+            [],
+        )
+
+    def test_missing_amount_and_duration_with_regex_hints_trigger_targeted_search(self):
+        document = {"symbol": "EXAMPLE", "seq_id": "2"}
+        evidence = [{"node_id": "node-1", "text": "The work order is to be completed within 12 months."}]
+        first = {
+            "event": "new_order", "status": "ok", "order_amount": None,
+            "duration_value": None, "duration_check": None, "amount_check": None,
+            "numeric_diagnostics": {"regex_hints": {"amount": ["Rs. 44 crore"], "duration": ["12 months"]}},
+            "telemetry": {}, "citations": [{"field": "event", "valid": True}],
+        }
+        final = {
+            **first, "duration_value": 12, "duration_unit": "months",
+            "execution_months": 12, "duration_check": "found",
+        }
+        additional_evidence = [{
+            "node_id": "node-2", "text": "The execution period for this work order is 12 months.",
+        }]
+        retriever = Mock(return_value=additional_evidence)
+        with patch.object(classification.config, "ENSEMBLE_EXTRACTION_PASSES", 1), patch.object(
+            classification, "_classify_once", side_effect=[first, final]
+        ) as classify, patch.object(classification, "_plan_react_search", return_value=([], [], {})):
+            prediction = classification.classify_order_filing(document, evidence, evidence_retriever=retriever)
+
+        retriever.assert_called_once_with([
+            "order value", "contract value", "consideration",
+            "time period", "delivery period", "execution period",
+        ])
+        self.assertEqual(classify.call_args_list[-1].kwargs["prompt_mode"], "adjudicate")
+        self.assertEqual(prediction["execution_months"], 12)
 
     def test_gemma_accepts_metadata_and_note_citations_and_normalizes_units(self):
         document = {"symbol": "GLOBAL", "seq_id": "106787446", "filing_id": "one", "split": "test"}
@@ -289,8 +625,8 @@ class OllamaClassificationTests(unittest.TestCase):
         evidence = [{**document, "node_id": "node-1", "label": "Page", "page": 1, "text": text}]
         response = Mock(ok=True, **{"json.return_value": {"message": {"content": json.dumps(result)}}})
         with patch.object(classification.config, "INFERENCE_BACKEND", "ollama"), patch.object(
-            classification.requests, "post", return_value=response
-        ):
+            classification.config, "ENSEMBLE_EXTRACTION_PASSES", 2
+        ), patch.object(classification.requests, "post", return_value=response):
             prediction = classification.classify_order_filing(
                 document, evidence, model="gemma4-e4b-draft", base_url="http://localhost:11434",
             )

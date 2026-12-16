@@ -6,8 +6,14 @@ from pathlib import Path
 from typing import Any
 import re
 
+from graphdb_pipeline.evaluation import compute_confusion_matrices
+
 
 _COMPARISON_METRICS = (
+    ("Answer correctness (task row accuracy)", "answer_correctness_pct", "%", "quality"),
+    ("Retrieval Recall@k", "retrieval_recall_at_k_pct", "%", "quality"),
+    ("Retrieval Precision@k", "retrieval_precision_at_k_pct", "%", "quality"),
+    ("Retrieval MRR", "retrieval_mrr", "score", "quality"),
     ("Combined row accuracy", "row_accuracy_pct", "%", "quality"),
     ("New-order precision", "event_precision_pct", "%", "quality"),
     ("New-order recall", "event_recall_pct", "%", "quality"),
@@ -15,6 +21,8 @@ _COMPARISON_METRICS = (
     ("Real-order retention", "real_order_retention_pct", "%", "quality"),
     ("INR value accuracy (gold key)", "new_order_value_accuracy_pct", "%", "quality"),
     ("Execution-month accuracy", "new_order_months_accuracy_pct", "%", "quality"),
+    ("Groundedness proxy (exact quote/source match)", "groundedness_proxy_pct", "%", "quality"),
+    ("Citation correctness (exact quote/source match)", "citation_correctness_pct", "%", "quality"),
     ("Exact-quote validity", "quote_validity_pct", "%", "quality"),
     ("Cited-field coverage", "citation_field_coverage_pct", "%", "quality"),
     ("Needs review", "needs_review_pct", "%", "quality"),
@@ -73,6 +81,74 @@ def _citations_html(citations: list[dict[str, Any]]) -> str:
     return f"<ol>{''.join(items)}</ol>"
 
 
+def _confusion_matrix_html(title: str, data: dict[str, Any] | None, note: str) -> str:
+    if not data:
+        return ""
+    gold_labels = data.get("gold_labels") or []
+    predicted_labels = data.get("predicted_labels") or []
+    matrix = data.get("matrix") or {}
+    headers = "".join(f"<th>{_html(label)}</th>" for label in predicted_labels)
+    rows = "".join(
+        f"<tr><th>{_html(gold_label)}</th>"
+        + "".join(
+            f"<td>{int((matrix.get(gold_label) or {}).get(predicted_label, 0))}</td>"
+            for predicted_label in predicted_labels
+        )
+        + "</tr>"
+        for gold_label in gold_labels
+    )
+    return (
+        f"<h3>{_html(title)}</h3><p class='muted'>{_html(note)}</p>"
+        "<div class='table-scroll'><table><thead><tr>"
+        f"<th>Gold \\ Predicted</th>{headers}</tr></thead><tbody>{rows}</tbody></table></div>"
+    )
+
+
+def _numeric_diagnostics_html(diagnostics: dict[str, Any] | None) -> str:
+    if not diagnostics:
+        return ""
+    model_output = diagnostics.get("model_output") or {}
+    postprocessed = diagnostics.get("postprocessed") or {}
+    fields = ("order_amount", "amount_unit", "currency_code", "amount_qualifier", "duration_value", "duration_unit")
+    rows = "".join(
+        f"<tr><th>{_html(field)}</th><td>{_html(model_output.get(field))}</td>"
+        f"<td>{_html(postprocessed.get(field))}</td></tr>"
+        for field in fields
+    )
+    hints = diagnostics.get("regex_hints") or {}
+    attempts = diagnostics.get("attempts") or []
+    attempt_rows = "".join(
+        "<tr>"
+        f"<td>{_html(attempt.get('call_kind'))}</td>"
+        f"<td>{_html((attempt.get('model_output') or {}).get('order_amount'))} / "
+        f"{_html((attempt.get('model_output') or {}).get('duration_value'))} "
+        f"{_html((attempt.get('model_output') or {}).get('duration_unit'))}</td>"
+        f"<td>{_html((attempt.get('postprocessed') or {}).get('order_amount'))} / "
+        f"{_html((attempt.get('postprocessed') or {}).get('value_inr'))} INR; "
+        f"{_html((attempt.get('postprocessed') or {}).get('execution_months'))} months</td>"
+        "</tr>"
+        for attempt in attempts
+    )
+    hint_sections = []
+    for key, label in (("amount", "Amount hints"), ("duration", "Duration hints")):
+        passages = hints.get(key) or []
+        if passages:
+            hint_sections.append(
+                f"<h5>{_html(label)}</h5><ul>" + "".join(f"<li>{_html(passage)}</li>" for passage in passages) + "</ul>"
+            )
+    return (
+        "<h4>Numeric extraction diagnostics</h4>"
+        "<div class='table-scroll'><table><thead><tr><th>Field</th><th>Raw model</th><th>Post-processed</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div>"
+        + (
+            "<h5>Extraction attempts</h5><div class='table-scroll'><table><thead><tr>"
+            "<th>Call</th><th>Raw model amount / duration</th><th>Post-processed amount / INR / months</th>"
+            f"</tr></thead><tbody>{attempt_rows}</tbody></table></div>" if attempt_rows else ""
+        )
+        + ("".join(hint_sections) or "<p>No regex numeric hints were found.</p>")
+    )
+
+
 def _prediction_html(prediction: dict[str, Any]) -> str:
     raw_amount = prediction.get("order_amount")
     if raw_amount is not None:
@@ -127,6 +203,7 @@ def _prediction_html(prediction: dict[str, Any]) -> str:
         f"<tr><th>Evidence volume</th><td>{_html(telemetry.get('initial_evidence_nodes', 0))} nodes / {_html(telemetry.get('initial_evidence_chars', 0))} chars; targeted retrieval {_html(_display_value(telemetry.get('react_retrieval_seconds'), 's'))}</td></tr>"
         f"<tr><th>Decision note</th><td>{_html(prediction.get('decision_note'))}</td></tr>"
         "</tbody></table>"
+        f"{_numeric_diagnostics_html(prediction.get('numeric_diagnostics'))}"
         "<h4>Citations</h4>"
         f"{_citations_html(prediction.get('citations', []))}"
         "<h4>Per-call model telemetry</h4>"
@@ -210,9 +287,10 @@ def write_benchmark_html_report(
                 )
             values.append(f"<td>{_html(shown)}</td>")
         field_rows.append(f"<tr><th>{_html(field)}</th>{''.join(values)}</tr>")
+    field_body = ''.join(field_rows) or '<tr><td colspan="4">No extra-field labels were scored.</td></tr>'
     field_table = (
         "<table><thead><tr><th>Gold-labelled field</th>" + headers + "</tr></thead>"
-        f"<tbody>{''.join(field_rows) if field_rows else '<tr><td colspan=\"4\">No extra-field labels were scored.</td></tr>'}</tbody></table>"
+        f"<tbody>{field_body}</tbody></table>"
     )
 
     environment = report.get("environment", {})
@@ -221,9 +299,44 @@ def write_benchmark_html_report(
     for method_key, label in method_order:
         method = methods.get(method_key, {})
         predictions = method.get("predictions", [])
+        evaluation = method.get("evaluation") or {}
+        evaluation_summary = evaluation.get("summary") or {}
+        evaluation_rows = evaluation.get("rows") or []
         runtime = method.get("runtime") or {}
         resources = runtime.get("resources", {})
         resource_errors = resources.get("errors_or_unavailable_metrics", [])
+        fallback_matrices = (
+            compute_confusion_matrices(evaluation_rows)
+            if evaluation_rows and any(
+                evaluation_summary.get(key) is None
+                for key in (
+                    "order_identification_confusion_matrix",
+                    "value_presence_confusion_matrix",
+                    "duration_presence_confusion_matrix",
+                )
+            )
+            else {}
+        )
+        confusion_matrices = (
+            _confusion_matrix_html(
+                "Order identification matrix",
+                evaluation_summary.get("order_identification_confusion_matrix")
+                or fallback_matrices.get("order_identification_confusion_matrix"),
+                "Compares gold new-order vs non-order filings. Technical failures or missing predictions are unclassified.",
+            )
+            + _confusion_matrix_html(
+                "Order-value presence matrix",
+                evaluation_summary.get("value_presence_confusion_matrix")
+                or fallback_matrices.get("value_presence_confusion_matrix"),
+                "Restricted to gold new-order rows. Measures whether an amount was present, not numeric value accuracy.",
+            )
+            + _confusion_matrix_html(
+                "Execution-duration presence matrix",
+                evaluation_summary.get("duration_presence_confusion_matrix")
+                or fallback_matrices.get("duration_presence_confusion_matrix"),
+                "Restricted to gold new-order rows. Measures whether a duration was present, not numeric month correctness.",
+            )
+        )
         method_sections.append(
             f"<section><h2>{_html(label)} method</h2>"
             f"<p>Processing time: {_html(_display_value(runtime.get('processing_seconds'), 's'))}; "
@@ -236,6 +349,7 @@ def write_benchmark_html_report(
                 + _html("; ".join(resource_errors))
                 + "</p>" if resource_errors else ""
             )
+            + confusion_matrices
             + "".join(_prediction_html(row) for row in predictions)
             + "</section>"
         )
@@ -270,6 +384,9 @@ def write_benchmark_html_report(
         "<p class='muted'>INR value accuracy compares the converted amount with the current numeric gold key "
         "using a 0.5% relative tolerance. The key does not label source currency or amount qualifier, so this "
         "metric does not score whether an amount was reported as estimated, approximate, or a bound.</p>"
+        "<p class='muted'>Retrieval Recall@k, Precision@k, and MRR are not measured without gold relevant-passage annotations "
+        "and a common K. Event precision/recall measure answer classification, not retrieval. Groundedness and citation correctness "
+        "are exact quote-to-source checks, not semantic entailment judgments.</p>"
         f"<h2>Manually gold-labelled extra fields</h2>{field_table}"
         "<h2>Performance comparison</h2>"
         f"<table><thead><tr><th>Runtime metric</th>{headers}</tr></thead><tbody>{''.join(performance_rows)}</tbody></table>"

@@ -36,12 +36,24 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
             "methods": {
                 "plain_text": {
                     "runtime": {"processing_seconds": 4.0, "resources": {"sample_count": 2}},
-                    "evaluation": {"summary": {
-                        "row_accuracy_pct": 100.0,
-                        "event_f1_pct": 100.0,
-                        "mean_latency_seconds": 1.0,
-                        "total_prompt_tokens": 500,
-                    }},
+                    "evaluation": {
+                        "summary": {
+                            "row_accuracy_pct": 100.0,
+                            "event_f1_pct": 100.0,
+                            "mean_latency_seconds": 1.0,
+                            "total_prompt_tokens": 500,
+                        },
+                        "rows": [{
+                            "gold_event": "new_order",
+                            "predicted_event": "new_order",
+                            "status": "ok",
+                            "use_case_scored": False,
+                            "gold_value_inr": 2_000_000,
+                            "predicted_value_inr": 2_000_000,
+                            "gold_execution_months": 3,
+                            "predicted_execution_months": 3,
+                        }],
+                    },
                     "predictions": [{
                         "symbol": "<script>alert(1)</script>",
                         "seq_id": "1",
@@ -55,6 +67,16 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
                         "currency_code": "USD",
                         "duration_value": 90,
                         "duration_unit": "days",
+                        "numeric_diagnostics": {
+                            "regex_hints": {"amount": ["USD 2 million"], "duration": ["delivery in 90 days"]},
+                            "model_output": {"order_amount": None},
+                            "postprocessed": {"order_amount": 2},
+                            "attempts": [{
+                                "call_kind": "initial_extraction",
+                                "model_output": {"order_amount": None, "duration_value": 90, "duration_unit": "days"},
+                                "postprocessed": {"order_amount": 2, "value_inr": 2_000_000, "execution_months": 3},
+                            }],
+                        },
                         "citations": [{
                             "field": "order_amount",
                             "source_node_id": "page-1",
@@ -90,8 +112,24 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
         self.assertIn("Text_Vector_Graph_Comparison_v5-local_20261213_202831_run-123.html", path.name)
         self.assertIn("Text, Vector and Graph Comparison", content)
         self.assertIn("response quality and source evidence are primary", content)
+        self.assertIn("Retrieval Recall@k", content)
+        self.assertIn("Retrieval Precision@k", content)
+        self.assertIn("Retrieval MRR", content)
+        self.assertIn("Answer correctness (task row accuracy)", content)
+        self.assertIn("Groundedness proxy (exact quote/source match)", content)
+        self.assertIn("Citation correctness (exact quote/source match)", content)
+        self.assertIn("not measured without gold relevant-passage annotations", content)
+        self.assertIn("Order identification matrix", content)
+        self.assertIn("Order-value presence matrix", content)
+        self.assertIn("Execution-duration presence matrix", content)
+        self.assertIn("Gold \\ Predicted", content)
         self.assertIn("initial_extraction", content)
         self.assertIn("USD 2 million", content)
+        self.assertIn("Numeric extraction diagnostics", content)
+        self.assertIn("Raw model", content)
+        self.assertIn("delivery in 90 days", content)
+        self.assertIn("Extraction attempts", content)
+        self.assertIn("initial_extraction", content)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", content)
         self.assertNotIn("<script>alert(1)</script>", content)
         self.assertNotIn("https://", content)

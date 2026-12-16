@@ -18,16 +18,16 @@ finding27d,106545898,NBCC,new_order,7752700000,,true
 finding27d,106553650,INTERARCH,new_order,440000000,7,true
 finding27d,106555051,INDOTECH,other,649900000,,true
 finding27d,106556031,MAHEPC,new_order,22200000,,true
-finding27d,106557831,ADANIPOWER,new_order,,300,true
+finding27d,106557831,ADANIPOWER,new_order,,,true
 finding27d,106567172,CEIGALL,new_order,13690000000,18,true
 finding27d,106577201,RAILTEL,new_order,128500000,,true
 finding27d,106583971,KEC,new_order,25180000000,,true
 finding27d,106590453,CONCOR,other,1753600000,,true
 finding27d,106610533,OSWALPUMPS,new_order,1620600000,12,true
-finding27d,106643050,HFCL,new_order,1350900000,60,true
+finding27d,106643050,HFCL,new_order,1350900000,,true
 finding27d,106652883,EPACKPEB,new_order,1649997420,4,true
 finding27d,106654223,ATLANTAELE,new_order,2851500000,,true
-finding27d,106660102,3IINFOLTD,new_order,370500000,36,true
+finding27d,106660102,3IINFOLTD,new_order,370500000,,true
 finding27d,106667850,ARFIN,new_order,3000000000,,true
 finding27d,106671313,ARSSINFRA,new_order,214682069,16,true
 finding27d,106674452,JWL,new_order,2643200000,,true
@@ -60,7 +60,7 @@ finding27e,106508100,HECPROJECT,new_order,61400000,12,true
 finding27e,106523164,AJOONI,new_order,475200000,,true
 finding27e,106523173,NBCC,new_order,395000000,,true
 finding27e,106525138,SEPC,new_order,,,true
-finding27e,106536501,TEXRAIL,new_order,234500000,24,true
+finding27e,106536501,TEXRAIL,new_order,234500000,,true
 finding27e,106537120,HFCL,new_order,609500000,,true
 finding27e,106539918,RPPINFRA,new_order,521705486,12,true
 finding27e,106550687,MCLOUD,new_order,49921345,3,true
@@ -85,7 +85,7 @@ finding27e,106761426,AVANTEL,new_order,1178800000,,true
 finding27e,106763604,MARINE,new_order,2297300000,15,true
 finding27e,106767710,SAATVIKGL,new_order,2975000000,,true
 finding27e,106775703,ADANIENSOL,new_order,,,true
-finding27e,106779613,KRYSTAL,new_order,65835987,12,true
+finding27e,106779613,KRYSTAL,new_order,65835987,,true
 finding27e,106797585,VIKRAMSOLR,new_order,,,true
 finding27e,106811956,HILINFRA,new_order,244600000,3,true
 finding27e,106821513,LT,other,,,true
@@ -103,8 +103,8 @@ finding27f,106462445,HFCL,new_order,6561000000,,true
 finding27f,106469337,VSTL,new_order,188700000,,true
 finding27f,106471613,GPTINFRA,new_order,18044800000,36,true
 finding27f,106491911,HILINFRA,new_order,3287777777,12,true
-finding27f,106528761,IONEXCHANG,new_order,17300000000,240,true
-finding27f,106528782,SUBEXLTD,new_order,,36,true
+finding27f,106528761,IONEXCHANG,new_order,17300000000,,true
+finding27f,106528782,SUBEXLTD,new_order,,,true
 finding27f,106530063,KERNEX,new_order,4111700000,12,true
 finding27f,106537892,KNRCON,new_order,21630700000,36.5,true
 finding27f,106542690,SIGNPOST,new_order,4500000000,,true
@@ -119,7 +119,7 @@ finding27f,106607320,HPL,new_order,2422400000,,true
 finding27f,106611836,ROSSTECH,new_order,,,true
 finding27f,106621048,GULPOLY,new_order,187072000,,true
 finding27f,106635943,DBL,new_order,2680000000,24,true
-finding27f,106646041,SAIPARENT,new_order,1045000000,120,true
+finding27f,106646041,SAIPARENT,new_order,1045000000,,true
 finding27f,106656141,BCPL,new_order,47230000,18,true
 finding27f,106669812,DIFFNKG,new_order,74900000,,true
 finding27f,106689128,ADVAIT,new_order,516156375,15,true
@@ -130,7 +130,7 @@ finding27f,106735931,SOUTHWEST,new_order,66400000,6,true
 finding27f,106739630,REPL,new_order,82000000,24,true
 finding27f,106749272,ABCOTS,new_order,101700000,,true
 finding27f,106755609,NBCC,other,4165300000,,true
-finding27f,106761659,STLTECH,new_order,,36,true
+finding27f,106761659,STLTECH,new_order,,,true
 finding27f,106773997,HLEGLAS,new_order,,,true
 finding27f,106781590,BMWVENTLTD,new_order,729360950,1.87,true
 finding27f,106792568,VASCONEQ,new_order,6607900000,30,true

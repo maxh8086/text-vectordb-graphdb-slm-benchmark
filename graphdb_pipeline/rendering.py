@@ -1,14 +1,69 @@
 """HTML cards and tables for progress, traces and comparisons."""
 
+from collections import Counter
 from typing import Any
 
 from html import escape
 
 from graphdb_pipeline import config
+from graphdb_pipeline.evaluation import compute_confusion_matrices
 
 
 def _format_optional(value: Any, format_spec: str) -> str:
     return "not available" if value is None else format(value, format_spec)
+
+
+def _top_failure_reasons(rows: list[dict[str, Any]], use_case_profile: bool) -> list[tuple[str, int]]:
+    counts = Counter()
+    for row in rows:
+        is_failed = row.get("use_case_row_correct") if use_case_profile else row.get("row_correct")
+        if is_failed:
+            continue
+        if row.get("status") not in {"ok", "needs_review"}:
+            counts["Processing / extraction failure"] += 1
+            continue
+        if not row.get("event_correct"):
+            counts["Event classification"] += 1
+        if use_case_profile:
+            if row.get("direction_correct") is False:
+                counts["Listed-company role / direction"] += 1
+            if row.get("stage_correct") is False:
+                counts["Award milestone"] += 1
+            if row.get("binding_status_correct") is False:
+                counts["Binding status"] += 1
+            if row.get("source_amount_correct") is False:
+                counts["Source amount, currency, scale or qualifier"] += 1
+            if row.get("months_correct") is False:
+                counts["Delivery timeline"] += 1
+        else:
+            if row.get("value_correct") is False:
+                counts["INR order value"] += 1
+            if row.get("months_correct") is False:
+                counts["Delivery timeline"] += 1
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]
+
+
+def _render_confusion_matrix(title: str, data: dict[str, Any] | None, note: str) -> str:
+    if not data:
+        return ""
+    gold_labels = data.get("gold_labels") or []
+    predicted_labels = data.get("predicted_labels") or []
+    matrix = data.get("matrix") or {}
+    headers = "".join(f"<th>{escape(label)}</th>" for label in predicted_labels)
+    rows = "".join(
+        f"<tr><th>{escape(gold_label)}</th>"
+        + "".join(
+            f"<td>{int((matrix.get(gold_label) or {}).get(predicted_label, 0))}</td>"
+            for predicted_label in predicted_labels
+        )
+        + "</tr>"
+        for gold_label in gold_labels
+    )
+    return (
+        f"<section><h3>{escape(title)}</h3><p>{escape(note)}</p>"
+        "<table style='border-collapse:collapse;width:100%'><thead><tr>"
+        f"<th>Gold \\ Predicted</th>{headers}</tr></thead><tbody>{rows}</tbody></table></section>"
+    )
 
 
 def _render_order_evaluation(result: dict[str, Any]) -> str:
@@ -18,19 +73,32 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
     failed = "var(--vscode-testing-iconFailed,#b42318)"
 
     rows = result["rows"]
+    use_case_profile = bool(summary.get("use_case_rows"))
+    effective_row_accuracy = (
+        summary.get("use_case_row_accuracy_pct") if use_case_profile else summary["row_accuracy_pct"]
+    )
+    effective_retention = (
+        summary.get("incoming_award_recall_pct") if use_case_profile else summary["real_order_retention_pct"]
+    )
     review_rows = sum(row["status"] == "needs_review" for row in rows)
     technical_errors = sum(row["status"] not in {"ok", "needs_review"} for row in rows)
     wrong_answers = sum(
-        row["status"] in {"ok", "needs_review"} and not row["row_correct"]
+        row["status"] in {"ok", "needs_review"}
+        and not (row.get("use_case_row_correct") if row.get("use_case_scored") else row["row_correct"])
         for row in rows
     )
 
     def percentage(value):
         return "not available" if value is None else f"{value:.1f}%"
 
-    def metric(label, value, target, color, explanation):
+    def metric(label, value, target, color, explanation, score=False):
         """Render one labeled score card, including its target and pass/fail color."""
-        shown = percentage(value)
+        if value is None and target == "not measured":
+            shown = "not measured"
+        elif score and value is not None:
+            shown = f"{value:.3f}"
+        else:
+            shown = percentage(value)
         return (
             "<div style='padding:12px;background:var(--vscode-editorWidget-background,#f6f8fa);"
             "border:1px solid var(--vscode-panel-border,#d0d7de);border-radius:8px'>"
@@ -43,26 +111,138 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
             return "Technical error."
         if not row["event_correct"]:
             return "Wrong event type."
+        if row.get("use_case_scored"):
+            if row.get("direction_correct") is False:
+                return "Wrong listed-company direction/role."
+            if row.get("stage_correct") is False:
+                return "Wrong event milestone."
+            if row.get("binding_status_correct") is False:
+                return "Wrong binding status."
+            if row.get("source_amount_correct") is False:
+                return "Wrong disclosed amount, currency, scale, or qualifier."
+            if row.get("months_correct") is False:
+                return "Wrong delivery timeline."
+            return "Wrong use-case answer."
         if row["value_correct"] is False:
             return "Wrong value."
         if row["months_correct"] is False:
             return "Wrong months."
         return "Wrong answer."
 
+    split_row_label = "Use-case core row accuracy" if use_case_profile else "Combined row accuracy"
     split_rows = "".join(
         f"<tr><td>{code}</td><td>{stats['rows']}</td><td>{percentage(stats['event_accuracy_pct'])}</td>"
-        f"<td>{percentage(stats['row_accuracy_pct'])}</td>"
-        f"<td>{percentage(stats['real_order_retention_pct'])}</td></tr>"
+        f"<td>{percentage(stats.get('use_case_row_accuracy_pct') if use_case_profile else stats['row_accuracy_pct'])}</td>"
+        f"<td>{percentage(stats.get('incoming_award_recall_pct') if use_case_profile else stats['real_order_retention_pct'])}</td></tr>"
         for code, stats in result["by_split"].items()
     )
-    failures = [row for row in rows if not row["row_correct"]]
+    fallback_matrices = (
+        compute_confusion_matrices(rows)
+        if rows and any(
+            summary.get(key) is None
+            for key in (
+                "order_identification_confusion_matrix",
+                "value_presence_confusion_matrix",
+                "duration_presence_confusion_matrix",
+            )
+        )
+        else {}
+    )
+    confusion_matrices = (
+        _render_confusion_matrix(
+            "Order identification matrix",
+            summary.get("order_identification_confusion_matrix")
+            or fallback_matrices.get("order_identification_confusion_matrix"),
+            "Compares gold new-order vs non-order filings. Technical failures or missing predictions are unclassified.",
+        )
+        + _render_confusion_matrix(
+            "Order-value presence matrix",
+            summary.get("value_presence_confusion_matrix")
+            or fallback_matrices.get("value_presence_confusion_matrix"),
+            "Restricted to gold new-order rows. Measures whether an amount was present, not numeric value accuracy.",
+        )
+        + _render_confusion_matrix(
+            "Execution-duration presence matrix",
+            summary.get("duration_presence_confusion_matrix")
+            or fallback_matrices.get("duration_presence_confusion_matrix"),
+            "Restricted to gold new-order rows. Measures whether a duration was present, not numeric month correctness.",
+        )
+    )
+    failures = [
+        row for row in rows
+        if not (row.get("use_case_row_correct") if row.get("use_case_scored") else row["row_correct"])
+    ]
+    top_reasons = _top_failure_reasons(rows, use_case_profile)
+    top_reasons_html = (
+        "<section><h3>Top common issues</h3><ol>"
+        + "".join(f"<li>{escape(reason)}: <b>{count}</b> rows</li>" for reason, count in top_reasons)
+        + "</ol><small>Reasons are counted independently, so one failed filing may appear under multiple reasons.</small></section>"
+        if failures and top_reasons else ""
+    )
+
+    value_mismatches = [
+        row for row in rows if row.get("value_correct") is False
+    ]
+    def mismatch_impact(row):
+        gold_value = row.get("gold_value_inr")
+        predicted_value = row.get("predicted_value_inr")
+        if isinstance(gold_value, (int, float)) and isinstance(predicted_value, (int, float)):
+            return abs(gold_value - predicted_value)
+        return 0
+
+    top_value_examples = sorted(
+        value_mismatches,
+        key=lambda row: (row.get("predicted_value_inr") is None, mismatch_impact(row)),
+        reverse=True,
+    )[:5]
+    top_value_examples_html = ""
+    if top_value_examples:
+        example_rows = []
+        for row in top_value_examples:
+            predicted_source = " ".join(
+                str(value) for value in (
+                    row.get("predicted_source_amount"), row.get("predicted_source_currency"),
+                    row.get("predicted_source_scale"),
+                ) if value is not None
+            ) or "not extracted"
+            example_rows.append(
+                "<tr>"
+                f"<td>{escape(str(row['symbol']))}</td>"
+                f"<td>{escape(str(row['gold_value_inr']))}</td>"
+                f"<td>{escape(str(row['predicted_value_inr']))}</td>"
+                f"<td>{escape(predicted_source)}</td>"
+                f"<td>{escape(str(row.get('predicted_amount_check') or 'not available'))}</td>"
+                "</tr>"
+            )
+        top_value_examples_html = (
+            "<section><h3>Top 5 real examples: INR value mismatches</h3>"
+            "<p>Missing predicted INR values appear first; the remaining examples are ordered by absolute gold-to-prediction gap. Source amount is shown to help diagnose scale/extraction issues; it is not itself gold-validated.</p>"
+            "<table style='border-collapse:collapse;width:100%'><thead><tr>"
+            "<th>Filing</th><th>Gold INR</th><th>Predicted INR</th><th>Extracted source amount</th><th>Amount check</th>"
+            f"</tr></thead><tbody>{''.join(example_rows)}</tbody></table></section>"
+        )
+
+    def use_case_trace(row):
+        if not row.get("use_case_scored"):
+            return ""
+        return (
+            f"<p>Role: {escape(str(row.get('gold_use_case_role')))} / {escape(str(row.get('predicted_role')))}; "
+            f"stage correct: {escape(str(row.get('stage_correct')))}; binding status correct: "
+            f"{escape(str(row.get('binding_status_correct')))}; source amount correct: "
+            f"{escape(str(row.get('source_amount_correct')))}</p>"
+            f"<p>Source amount (gold / model): {escape(str(row.get('gold_source_amount')))} "
+            f"{escape(str(row.get('gold_source_currency')))} {escape(str(row.get('gold_source_scale')))} / "
+            f"{escape(str(row.get('predicted_source_amount')))}</p>"
+        )
+
     failure_details = "".join(
         "<details><summary>"
         f"{escape(row['symbol'])} ({escape(row['seq_id'])}) â€” {escape(row['status'])}; "
         f"Correct answer: {escape(str(row['gold_event']))}; Model answered: {escape(str(row['predicted_event']))}</summary>"
         f"<p>{escape(failure_reason(row))}</p>"
         f"<p>{escape(row['decision_note'])}</p>"
-        f"<p>Correct value / Model value: {escape(str(row['gold_value_inr']))} / {escape(str(row['predicted_value_inr']))}; "
+        + use_case_trace(row)
+        + f"<p>Correct value / Model value: {escape(str(row['gold_value_inr']))} / {escape(str(row['predicted_value_inr']))}; "
         f"Correct months / Model months: {escape(str(row['gold_execution_months']))} / {escape(str(row['predicted_execution_months']))}</p>"
         + "".join(
             f"<blockquote><b>{escape(citation.get('field',''))} â€” {'PASS' if citation.get('valid') else 'FAIL'}</b> "
@@ -71,17 +251,42 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         ) + "</details>"
         for row in failures
     ) or "<p>No row-level mismatches.</p>"
-    row_color = passed if summary["row_target_met"] else failed
-    recall_color = passed if summary["retention_target_met"] else failed
+    row_color = (
+        "var(--vscode-editor-foreground,#24292f)" if use_case_profile
+        else passed if summary["row_target_met"] else failed
+    )
+    recall_color = (
+        "var(--vscode-editor-foreground,#24292f)" if use_case_profile
+        else passed if summary["retention_target_met"] else failed
+    )
     quote = "not available" if summary["quote_validity_pct"] is None else f"{summary['quote_validity_pct']:.1f}% ({summary['valid_citations']}/{summary['total_citations']})"
     latency = "not available" if summary["mean_latency_seconds"] is None else f"{summary['mean_latency_seconds']:.1f}s"
     response_time = f"{float(summary.get('total_model_response_seconds', 0) or 0):.1f}s"
-    fully_right = round(summary["rows"] * (summary["row_accuracy_pct"] or 0) / 100)
-    spotted = round(summary["new_order_rows"] * (summary["real_order_retention_pct"] or 0) / 100)
-    if summary["benchmark_complete"]:
+    use_case_metrics = ""
+    if summary.get("use_case_rows"):
+        use_case_metrics = (
+            metric("Incoming-award precision", summary.get("incoming_award_precision_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Share of predicted incoming awards that are gold incoming-work cases.")
+            + metric("Source amount accuracy", summary.get("source_amount_accuracy_pct"), "exact", "var(--vscode-editor-foreground,#24292f)", "Matches the disclosed number, currency, scale and qualifier without INR/FX conversion.")
+            + metric("Direction accuracy", summary.get("direction_accuracy_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Matches the listed company's role in the transaction.")
+            + metric("Milestone accuracy", summary.get("stage_accuracy_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Matches the documented award or tender/agreement stage.")
+            + metric("Binding-status accuracy", summary.get("binding_status_accuracy_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Distinguishes confirmed, pending, conditional and unclear award status.")
+            + metric("Conditions match", summary.get("conditions_match_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Exact normalized match for explicitly stated material conditions; qualitative review is still appropriate.")
+        )
+    fully_right = round(summary["rows"] * (effective_row_accuracy or 0) / 100)
+    incoming_count = summary.get("incoming_award_rows", 0) if use_case_profile else summary["new_order_rows"]
+    spotted = round(incoming_count * (effective_retention or 0) / 100)
+    if summary["benchmark_complete"] and use_case_profile:
+        plain_words = (
+            f"Under the source-amount use-case criteria, {fully_right} of {summary['rows']} filings were fully correct "
+            f"({percentage(effective_row_accuracy)}). Incoming-award recall was {percentage(effective_retention)} "
+            f"({spotted}/{incoming_count}). No pass threshold is set for these revised metrics yet. "
+            f"{review_rows} need evidence review; {technical_errors} had model, extraction, or retrieval errors; "
+            f"{wrong_answers} had incorrect use-case answers."
+        )
+    elif summary["benchmark_complete"]:
         plain_words = (f"Out of {summary['rows']} filings checked, {fully_right} were fully correct ({summary['row_accuracy_pct']:.1f}%). The goal is at least 95%, so this goal is {'met' if summary['row_target_met'] else 'NOT met'}. Of the {summary['new_order_rows']} filings that really announced a new order, the method spotted {spotted}. The 98% goal is {'met' if summary['retention_target_met'] else 'NOT met'}. {review_rows} need evidence review; {technical_errors} had model, extraction, or retrieval errors; {wrong_answers} had incorrect extracted answers.")
     else:
-        plain_words = (f"This is a partial test run: {len(summary['missing_manifest_predictions'])} filings were not processed. Unprocessed filings count as wrong, so the percentages must not be judged and no goals can be called met or missed. Of the {summary['new_order_rows']} filings that really announced a new order, the method spotted {spotted}.")
+        plain_words = (f"This is a partial test run: {len(summary['missing_manifest_predictions'])} filings were not processed. Unprocessed filings count as wrong, so the percentages must not be judged and no goals can be called met or missed. Of the incoming-work rows, the method spotted {spotted}.")
     glossary = ("<details><summary>Glossary</summary><ul><li><b>Filing:</b> a company announcement sent to the exchange.</li>"
                 "<li><b>Answer key (gold):</b> the independently checked correct answer.</li>"
                 "<li><b>Event:</b> the kind of announcement: new_order (the company won a new order or contract), results_or_order_book (quarterly results or a general order-book update), or other (anything else).</li>"
@@ -104,24 +309,55 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         f"<b>{summary.get('successful_model_call_count', 0)}</b> valid structured responses; "
         f"<b>{summary.get('invalid_structured_response_count', 0)}</b> invalid structured responses.</p>"
         "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px'>"
-        + metric("Combined row accuracy", summary["row_accuracy_pct"], ">=95%", row_color, "Share of filings with event and needed details all correct.")
-        + metric("Real-order retention", summary["real_order_retention_pct"], ">=98%", recall_color, "Share of real orders the method spotted.")
+        + metric(
+            "Answer correctness",
+            summary.get("answer_correctness_pct", effective_row_accuracy),
+            "reported" if use_case_profile else ">=95%", row_color,
+            "Requires correct direction, milestone/status, disclosed amount and delivery timeline." if use_case_profile
+            else "Share of filings with event and needed details all correct.",
+        )
+        + metric(
+            "Retrieval Recall@k", summary.get("retrieval_recall_at_k_pct"), "not measured",
+            "var(--vscode-editor-foreground,#24292f)", summary.get("retrieval_metric_note", "Gold evidence labels are required."),
+        )
+        + metric(
+            "Retrieval Precision@k", summary.get("retrieval_precision_at_k_pct"), "not measured",
+            "var(--vscode-editor-foreground,#24292f)", summary.get("retrieval_metric_note", "Gold evidence labels are required."),
+        )
+        + metric(
+            "Retrieval MRR", summary.get("retrieval_mrr"), "not measured",
+            "var(--vscode-editor-foreground,#24292f)", summary.get("retrieval_metric_note", "Gold evidence labels are required."),
+            score=True,
+        )
+        + metric(
+            "Incoming-award recall" if use_case_profile else "Real-order retention",
+            effective_retention, "reported" if use_case_profile else ">=98%", recall_color,
+            "Share of incoming-work filings identified with role receives_work." if use_case_profile
+            else "Share of real orders the method spotted.",
+        )
         + metric("Event accuracy", summary["event_accuracy_pct"], "reported", "var(--vscode-editor-foreground,#24292f)", "How often it identified the right kind of event.")
-        + metric("New-order event F1", summary.get("event_f1_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Balances new-order precision and recall.")
-        + metric("INR value accuracy on new orders", summary["new_order_value_accuracy_pct"], "within 0.5%", "var(--vscode-editor-foreground,#24292f)", "Matches the INR-normalized gold value; source currency and amount qualifier are not scored.")
+        + metric("Incoming-award F1" if use_case_profile else "New-order event F1", summary.get("incoming_award_f1_pct") if use_case_profile else summary.get("event_f1_pct"), "reported", "var(--vscode-editor-foreground,#24292f)", "Balances incoming-award precision and recall." if use_case_profile else "Balances new-order precision and recall.")
+        + metric("Legacy INR value accuracy on new orders", summary["new_order_value_accuracy_pct"], "within 0.5%", "var(--vscode-editor-foreground,#24292f)", "Historical INR-normalized score; source currency and qualifier are not scored.")
         + metric("Months accuracy on new orders", summary["new_order_months_accuracy_pct"], "within 0.51", "var(--vscode-editor-foreground,#24292f)", "How often the execution time was close enough.")
+        + metric("Groundedness proxy (exact quote/source match)", summary.get("groundedness_proxy_pct"), "diagnostic", "var(--vscode-editor-foreground,#24292f)", "Exact quote match only; does not judge semantic entailment.")
+        + metric("Citation correctness (exact quote/source match)", summary.get("citation_correctness_pct"), "diagnostic", "var(--vscode-editor-foreground,#24292f)", "Checks source text, not whether the quote supports its cited field.")
+        + use_case_metrics
         + "</div><h3>Results by split</h3><table style='border-collapse:collapse;width:100%'><thead><tr>"
-        "<th>Split</th><th>Rows</th><th>Event accuracy</th><th>Combined row accuracy</th><th>Order retention</th>"
+        f"<th>Split</th><th>Rows</th><th>Event accuracy</th><th>{escape(split_row_label)}</th><th>{'Incoming-award recall' if use_case_profile else 'Order retention'}</th>"
         f"</tr></thead><tbody>{split_rows}</tbody></table>"
+        f"{confusion_matrices}"
         f"<p>Exact-quote validity: <b>{escape(quote)}</b> (grounding diagnostic, not semantic accuracy). "
         f"Mean per-filing model response: <b>{escape(latency)}</b>. Extraction/model/retrieval errors count as misses "
         "when their gold row is scored; excluded malformed PDFs remain separate.</p>"
+        "<p>Retrieval Recall@k, Precision@k, and MRR are not measured without gold relevant-passage annotations and a common K. "
+        "Groundedness and citation correctness are exact quote-to-source checks, not semantic entailment judgments.</p>"
         "<p>Needs-review status is reported separately from extraction accuracy: a structured event and its values "
         "are scored even when its event citation needs human review. Technical failures remain misses.</p>"
-        "<p>A row passes only if its event is correct and, for gold new_order rows, both numeric fields meet "
-        "tolerance. Null matches null. The current gold key has no source-currency or amount-qualifier labels, "
-        "so this score does not establish whether those were extracted correctly. Quote validity is not task "
-        "accuracy or retrieval recall.</p>"
+        f"<p>{'Use-case row scoring is active: event direction, milestone, binding status, disclosed amount fields and delivery timeline determine the core score.' if use_case_profile else 'The current row score is legacy: event must match and INR value plus execution months are required for new-order rows.'} "
+        "The INR-value metric remains historical and does not establish whether source currency, scale, or qualifier were captured. "
+        "Use-case amount scoring compares the source number/currency/scale/qualifier with no INR conversion and no amount-citation gate. "
+        "Quote validity is a diagnostic, not task accuracy or retrieval recall.</p>"
+        + top_reasons_html + top_value_examples_html
         + glossary + f"<h3>Filings the method got wrong ({len(failures)})</h3>{failure_details}</section>"
     )
 
@@ -186,7 +422,9 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             f"valid/invalid citations: {int(telemetry.get('citations_valid', 0) or 0)} / "
             f"{int(telemetry.get('citations_invalid', 0) or 0)}; "
             f"targeted searches: {int(telemetry.get('react_searches', 0) or 0)} "
-            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passages).</p>"
+            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passage"
+            f"{'s' if int(telemetry.get('react_evidence_nodes', 0) or 0) != 1 else ''}, "
+            f"{int(telemetry.get('react_evidence_chars', 0) or 0):,} chars).</p>"
         )
         ensemble_note = (
             f"<p>Ensemble fields needing review: {escape(', '.join(row.get('conflicting_fields', [])))}</p>"
@@ -203,10 +441,10 @@ def _render_order_predictions(rows: list[dict[str, Any]]) -> str:
             f"<span style='color:{status_color}'>{escape(status)}</span> â€” "
             f"{escape(str(row.get('event')))} | {_amount_trace_label(row)} | "
             f"{escape(str(row.get('execution_months')))} months"
+            f"{_contract_trace_labels(row)}"
             f"{_amount_qualifier_trace_label(row)}</summary>"
             f"<p>{escape(str(row.get('decision_note', row.get('error',''))))}</p>{warning_html}"
             f"{event_review_note}{ensemble_note}{model_usage}"
-
             f"<p>{escape(_reported_extra_fields(row))}</p>"
             f"<ol>{citations}</ol></details>"
         )
@@ -237,11 +475,9 @@ def _amount_trace_label(row: dict[str, Any]) -> str:
     unit = row.get("amount_unit")
     qualifier = row.get("amount_qualifier")
     if amount is not None:
-        try:
-            formatted_amount = f"{float(amount):.2f}"
-        except (TypeError, ValueError):
-            formatted_amount = str(amount)
-        label = f"reported amount {formatted_amount} {unit or ''}".strip()
+        formatted_amount = str(amount)
+        currency = row.get("currency_code") or row.get("currency")
+        label = f"reported amount {formatted_amount} {currency or ''} {unit or ''}".strip()
     else:
         label = "no single amount" if qualifier == "range" else "no numeric amount"
     return escape(label)
@@ -251,6 +487,15 @@ def _amount_qualifier_trace_label(row: dict[str, Any]) -> str:
     qualifier = row.get("amount_qualifier")
     return f" | ({escape(qualifier.replace('_', ' '))})" if qualifier else ""
 
+
+def _contract_trace_labels(row: dict[str, Any]) -> str:
+    labels = [("contract period", row.get("contract_period") or "not stated")]
+    labels.extend(
+        (label, row[field])
+        for field, label in (("capacity", "capacity"), ("order_quantity", "order quantity"))
+        if row.get(field) is not None
+    )
+    return "".join(f" | {label}: {escape(str(value))}" for label, value in labels)
 
 
 def _reported_extra_fields(row: dict[str, Any]) -> str:
@@ -288,7 +533,9 @@ def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
             f"valid/invalid citations: {int(telemetry.get('citations_valid', 0) or 0)} / "
             f"{int(telemetry.get('citations_invalid', 0) or 0)}; "
             f"targeted searches: {int(telemetry.get('react_searches', 0) or 0)} "
-            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passages).</p>"
+            f"({int(telemetry.get('react_evidence_nodes', 0) or 0)} passage"
+            f"{'s' if int(telemetry.get('react_evidence_nodes', 0) or 0) != 1 else ''}, "
+            f"{int(telemetry.get('react_evidence_chars', 0) or 0):,} chars).</p>"
         )
         conflicts = (
             f"<p>Ensemble fields needing review: {escape(', '.join(row.get('conflicting_fields', [])))}</p>"
@@ -303,10 +550,10 @@ def _render_vector_prediction_traces(rows: list[dict[str, Any]]) -> str:
             f"<summary>{escape(row.get('symbol', '?'))} ({escape(row.get('seq_id', '?'))}) - "
             f"{escape(row.get('status', 'unknown'))} | {escape(str(row.get('event')))} | "
             f"{_amount_trace_label(row)} | {escape(str(row.get('execution_months')))} months"
+            f"{_contract_trace_labels(row)}"
             f"{_amount_qualifier_trace_label(row)}</summary>"
             f"<p>{detail}</p>{event_review_note}{conflicts}{usage}"
             f"<p>{escape(_reported_extra_fields(row))}</p><ol>{citations}</ol></details>"
-
         )
     return "<section style='color:var(--vscode-editor-foreground,#24292f)'>" + "".join(cards) + "</section>"
 
@@ -316,6 +563,10 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
     """Render quality first, with model and retrieval performance as supporting context."""
     columns = [
         ("Rows scored", "rows", "count", "How many filings were checked."),
+        ("Answer correctness", "answer_correctness_pct", "percent", "Task-specific fully correct row accuracy; uses source-amount use-case scoring when available."),
+        ("Retrieval Recall@k", "retrieval_recall_at_k_pct", "percent", "Not measured: no gold relevant-passage annotations or common K."),
+        ("Retrieval Precision@k", "retrieval_precision_at_k_pct", "percent", "Not measured: no gold relevant-passage annotations or common K."),
+        ("Retrieval MRR", "retrieval_mrr", "score", "Not measured: no gold relevant-passage annotations or common K."),
         ("Combined row accuracy", "row_accuracy_pct", "percent", "How often the event and needed details were all right."),
         ("New-order precision", "event_precision_pct", "percent", "Share of predicted new orders that were real orders."),
         ("New-order recall", "event_recall_pct", "percent", "Share of real new orders that were found."),
@@ -323,6 +574,8 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
         ("Real-order retention", "real_order_retention_pct", "percent", "How many real new orders were spotted."),
         ("New-order value accuracy", "new_order_value_accuracy_pct", "percent", "How often the amount was close enough."),
         ("Execution-month accuracy", "new_order_months_accuracy_pct", "percent", "How often the timeline was close enough."),
+        ("Groundedness proxy (exact quote/source match)", "groundedness_proxy_pct", "percent", "Checks exact quoted text against its source; not semantic entailment."),
+        ("Citation correctness (exact quote/source match)", "citation_correctness_pct", "percent", "Checks exact quoted text against its source; not whether it supports the cited field."),
         ("Exact-quote validity", "quote_validity_pct", "percent", "Whether cited words appear in the filing."),
         ("Cited-field coverage", "citation_field_coverage_pct", "percent", "Average share of cited fields with a valid source quote."),
         ("Needs review", "needs_review_pct", "percent", "Share of predictions that need a human evidence check."),
@@ -354,13 +607,15 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
         for name in names:
             value = summaries[name].get(key)
             if value is None:
-                shown = "Not enough data"
+                shown = "Not measured"
             elif kind == "percent":
                 shown = f"{value:.1f}%"
             elif kind == "seconds":
                 shown = f"{value:.2f} s"
             elif kind == "rate":
                 shown = f"{value:,.1f} tok/s"
+            elif kind == "score":
+                shown = f"{value:.3f}"
             elif kind == "mib":
                 shown = f"{value:,.0f} MiB"
             elif kind == "boolean":
@@ -387,6 +642,9 @@ def _render_retrieval_comparison(results: list[tuple[str, str, dict[str, Any]]])
         "(whole text vs vector retrieval vs graph retrieval). Plain text uses a larger context window by design. "
         "Quality is the primary comparison; latency, token throughput, retrieval effort, and hardware use are supporting trade-offs. "
         "Targets: combined row accuracy &gt;=95%; real-order retention &gt;=98%.</p>"
+        "<p>Retrieval Recall@k, Precision@k, and MRR are not measured until gold relevant-passage annotations and a common K are supplied. "
+        "Event precision/recall are answer-classification metrics, not retrieval metrics. Groundedness and citation correctness here are "
+        "exact quote-to-source checks, not semantic entailment judgments.</p>"
         f"<p><b>In plain words:</b> {escape(verdict)}</p>"
         f"<table style='border-collapse:collapse;width:100%'><thead><tr><th>Metric</th>{headers}"
         "<th>What it means</th></tr></thead><tbody>"

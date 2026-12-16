@@ -1,0 +1,49 @@
+# Changelog
+
+## Unreleased
+
+- v5.0.1 notebook pipeline reorganization and README update (branch chore/v5.0.1-notebook-pipelines): added V5_Notebook_Comparison.html and filled the 093ea01 results.
+
+### V5 — resilient amount and role verification
+
+- Normalize comma-decimal and OCR-corrupted amount quotes, and verify monetary amounts across line breaks. Prevent expanded rupee figures from being multiplied by an unsupported lakh/crore scale, and coerce buyer-side or unrelated roles away from `new_order`.
+- Avoid redundant numeric adjudication when extracted values are already verified, and skip ReAct adjudication when retrieval adds no evidence and the existing candidate is otherwise valid.
+- Fall back to PDFium page rendering and docTR OCR when native PDF parsing fails on truncated or malformed PDFs.
+
+### V5 — cross-run benchmark history
+
+- Add a standalone script that regenerates a cumulative HTML summary from saved V5 benchmark JSON files, grouping results by inference model and showing sequential same-model deltas with embedding model and retrieval-method context.
+
+### V5 — amount and duration extraction hints
+
+- Add bounded regex-located money and time-period passages to the model input as verification hints, not labels. The model must confirm the relevant order amount and distinguish delivery/execution time from contract tenure, warranty, or maintenance.
+- Normalize amount punctuation and parse currency separately from denomination, allowing a numeric quote such as `3,26,88,550/-` to combine with a separately cited `Rs.` currency marker before optional INR conversion.
+- Trigger the bounded ReAct search/adjudication when a new-order amount or delivery duration is missing despite relevant numeric hints, when multiple candidates need disambiguation, or when a structured value fails grounding. Save hints plus raw-model and post-processed numeric fields for every extraction attempt in the JSON and HTML reports.
+
+### V5 — explain row-accuracy misses in dashboard
+
+- Add a top-three common-issue breakdown with counts of affected rows (overlap is disclosed) and up to five largest real INR-value mismatch examples, including gold/predicted INR and extracted source amount details. Render these diagnostics only when scored rows fail.
+
+
+### V5 — default inference regression mitigation
+
+- Restored the `93aeb90` inference prompt, response schema, and event-citation behavior by default after a full-run dashboard showed lower legacy accuracy. The expanded prompt, binding-status fields, and event-quote recovery remain available via `V5_EXPERIMENTAL_AWARD_EXTRACTION=1`. No gold labels, scoring rules, or stored scores changed.
+- Preserve the monetary scale when Indian filing notation puts `/-` between the amount and scale, e.g. `Rs. 1,369/- crore`. An exact event excerpt can corroborate the already-extracted number, scale, and currency without a separate amount citation.
+
+### V5 — incoming-order use-case evaluation
+
+- Added an optional use-case gold schema for listed-company role, award stage, binding status, material conditions, source amount, currency, scale, and qualifier. When these labels are present, the evaluator reports direction, stage/status/condition, source-amount, incoming-award precision/recall/F1, and use-case core-row accuracy without INR/FX conversion or an amount-citation gate.
+- Updated the classifier instructions and structured output to treat A/B/C keywords as contextual cues, distinguish pending L1/tender stages from confirmed awards, emit binding status and material conditions, and make amount citations optional.
+- Kept legacy INR-normalized scores available for historical runs and documented that the current gold key does not yet contain the reviewed use-case labels. Gold values are not inferred or backfilled from model output; the source-reviewed key must be extended before new-policy metrics are claimed.
+
+### V5 — event citations
+
+- Ask for a verbatim event citation first, including on non-order disclosures. Recover explicit label-specific excerpts from the supplied passages when possible without relabeling decision notes, changing predictions, or clearing unsupported review flags.
+
+### V5 — order amount and execution evidence
+
+- Check that extracted amounts appear beside a monetary marker rather than accepting a number anywhere in the filing. A single unambiguous amount quote can correct a conflicting structured number or scale. Generic order-category ranges are not exact values.
+- Recover a missing execution duration from an unambiguous completion quote. An unresolved amount or duration quote can trigger the existing bounded evidence search and adjudication.
+- Kept the gold key and scoring tolerances fixed for this code change. The pre-change rollback checkpoint is `daa1fc4`. Earlier gold duration corrections are recorded in the [corpus notes](data/corpora/README.txt).
+
+See [Final results and observations](README.md#final-results-and-observations) for benchmark results and limitations.

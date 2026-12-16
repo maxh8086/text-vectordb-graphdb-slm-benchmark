@@ -82,7 +82,7 @@ class GoldKeyCharacterizationTests(unittest.TestCase):
         with sidecar.open(newline="", encoding="utf-8-sig") as handle:
             sidecar_rows = list(csv.DictReader(handle))
         self.assertEqual({row["seq_id"] for row in sidecar_rows},
-                         {"106849534", "106462445", "106528761", "106646041"})
+                         {"106849534", "106462445", "106528761", "106646041", "106611968", "106840813"})
         for row in self.gold:
             self.assertNotIn("ordinal", row)
 

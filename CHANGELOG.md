@@ -1,5 +1,13 @@
 # Changelog
 
+## v5.0.7
+
+- Gold four-row apply: native amounts for SUBEXLTD (1250000 USD), STLTECH (288000000 USD), HLEGLAS (20560000 EUR) and SEAMEC (new_order, 3250000 USD) in new non-gated `contract_value` and `currency` key columns; ISO `currency_iso` in the fields file; `value_inr` unchanged. Branch `fix/v5.0.7-gold-four-rows`.
+
+## v5.0.6
+
+- X0 schema decisions (docs only): design brief for replacing value_inr with native contract_value plus ISO currency, decision record D1-D10 (D4, D8a, D9, D10 open), README and hypothesis wording points at the target rule. No code or gold change. Branch `docs/v5.0.6-schema-decisions`.
+
 ## v5.0.5
 
 - S0b gold: FX values for SUBEXLTD, STLTECH, HLEGLAS at the filing-date table rate; REPL fields row filled from the scanned PDF; README labelling rule against blank rows; completeness test for the gold key. Branch `fix/v5.0.5-s0b-gold`.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- v5.0.3 measurement foundation docs (branch docs/v5.0.3-measurement-docs): scored set, 47b841cb baseline, Plain Text error-cause table, frozen held-out subset, Q4 decision.
 - v5.0.2 evidence budget from config and pinned vector query (branch chore/v5.0.2-evidence-budget-vector-query): call sites read MAX_EVIDENCE_CHARS_PER_CALL; VECTOR_QUERY pinned from run 47b841cb (sha256 recording in the notebook result writer is a follow-up).
 - v5.0.1 notebook pipeline reorganization and README update (branch chore/v5.0.1-notebook-pipelines): added V5_Notebook_Comparison.html and filled the 093ea01 results.
 

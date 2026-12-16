@@ -1,5 +1,9 @@
 # Changelog
 
+## v5.0.11
+
+- Native schema, stages X2-X5 and X9: new `graphdb_pipeline/order_schema.py` (schema constants and `native_amount`); the scorer now compares the predicted native amount (only when `amount_check` is `found`) and currency with gold `contract_value` and `currency`; `value_inr` dropped from the key (kept in `evaluation_key.before_x4.csv`); the four held rows (DEVIT, ARFIN, SOUTHWEST, RVNL) filled as INR; report and dashboard show native value and currency plus INR estimate fields; notebook passes `filing_dates`. Re-score of run 47b841cb (old schema, approximate): Plain Text 121 to 120, Vector 113 to 112, Graph 118 to 118 of 149 (after NEWGEN 106611968 execution_months 42 blanked as agreement tenure; range windows MARSONS, ABCOTS, MAHEPC stay blank; GPTINFRA and ASHOKA keep the whole-JV amount). Docs: `docs/egm/x3_validation.md`, native and held-out gold check sheets. Branch `feat/v5.0.11-native-schema-x2-x5`.
+
 ## v5.0.10
 
 - Progress doc sync (docs/egm/progress.md): PRs #8, #9 and #10 recorded as merged, S0c gate recorded as closed, post-gate work and held stages (X2-X5) listed. Branch `docs/v5.0.10-progress-sync`.

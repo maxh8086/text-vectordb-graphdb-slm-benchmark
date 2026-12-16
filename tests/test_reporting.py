@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from graphdb_pipeline.reporting import write_benchmark_html_report
+from graphdb_pipeline.reporting import _prediction_html, write_benchmark_html_report
 
 
 class BenchmarkHtmlReportTests(unittest.TestCase):
@@ -48,8 +48,11 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
                             "predicted_event": "new_order",
                             "status": "ok",
                             "use_case_scored": False,
-                            "gold_value_inr": 2_000_000,
-                            "predicted_value_inr": 2_000_000,
+                            "gold_contract_value": 2_000_000,
+                            "gold_currency": "USD",
+                            "predicted_contract_value": 2_000_000,
+                            "predicted_currency": "USD",
+                            "predicted_value_inr": 180_000_000,
                             "gold_execution_months": 3,
                             "predicted_execution_months": 3,
                         }],
@@ -65,6 +68,11 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
                         "amount_qualifier": "approximate",
                         "amount_unit": "million",
                         "currency_code": "USD",
+                        "contract_value": 2_000_000,
+                        "value_inr": 180_000_000,
+                        "fx_rate": 90.0,
+                        "fx_date": "2026-12-01",
+                        "fx_status": "ok",
                         "duration_value": 90,
                         "duration_unit": "days",
                         "numeric_diagnostics": {
@@ -74,7 +82,7 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
                             "attempts": [{
                                 "call_kind": "initial_extraction",
                                 "model_output": {"order_amount": None, "duration_value": 90, "duration_unit": "days"},
-                                "postprocessed": {"order_amount": 2, "value_inr": 2_000_000, "execution_months": 3},
+                                "postprocessed": {"order_amount": 2, "amount_unit": "million", "currency_code": "USD", "execution_months": 3},
                             }],
                         },
                         "citations": [{
@@ -133,6 +141,51 @@ class BenchmarkHtmlReportTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", content)
         self.assertNotIn("<script>alert(1)</script>", content)
         self.assertNotIn("https://", content)
+        self.assertIn("2,000,000 USD", content)
+        self.assertIn("fx_estimated: true", content)
+        self.assertNotIn("value_inr", content)
+
+
+class PredictionAmountDisplayTests(unittest.TestCase):
+    def _prediction(self, **overrides):
+        prediction = {
+            "symbol": "AAA", "seq_id": "1", "status": "ok", "event": "new_order",
+            "role": "receives_work", "stage": "contract_signed", "execution_months": 3,
+            "telemetry": {}, "citations": [], "decision_note": "",
+        }
+        prediction.update(overrides)
+        return prediction
+
+    def test_usd_contract_shows_native_amount_and_fx_fields_flagged_as_estimate(self):
+        html = _prediction_html(self._prediction(
+            order_amount=2, amount_unit="million", currency_code="USD", contract_value=2_000_000,
+            value_inr=180_000_000, fx_rate=90.0, fx_date="2026-12-01", fx_status="ok",
+        ))
+
+        self.assertIn("2,000,000 USD", html)
+        self.assertIn("180,000,000 INR", html)
+        self.assertIn("fx_rate 90.0", html)
+        self.assertIn("fx_date 2026-12-01", html)
+        self.assertIn("fx_status ok", html)
+        self.assertIn("fx_estimated: true", html)
+
+    def test_inr_contract_is_not_flagged_as_fx_estimate(self):
+        html = _prediction_html(self._prediction(
+            order_amount=5, amount_unit="crore", currency_code="INR", contract_value=50_000_000,
+            value_inr=50_000_000, fx_rate=1.0, fx_date="2026-12-01", fx_status="ok",
+        ))
+
+        self.assertIn("50,000,000 INR", html)
+        self.assertIn("fx_estimated: false", html)
+
+    def test_missing_amount_shows_not_stated_without_estimate(self):
+        html = _prediction_html(self._prediction(
+            order_amount=None, amount_unit=None, currency_code=None, contract_value=None,
+            value_inr=None, fx_rate=None, fx_date=None, fx_status="no_amount",
+        ))
+
+        self.assertIn("not stated", html)
+        self.assertIn("fx_estimated: false", html)
 
     def test_rejects_missing_or_invalid_timestamp_and_unsafe_version(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

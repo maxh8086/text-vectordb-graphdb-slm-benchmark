@@ -6,11 +6,49 @@ from typing import Any
 from html import escape
 
 from graphdb_pipeline import config
+from graphdb_pipeline.classification import convert_amount_to_inr
 from graphdb_pipeline.evaluation import compute_confusion_matrices
 
 
 def _format_optional(value: Any, format_spec: str) -> str:
     return "not available" if value is None else format(value, format_spec)
+
+
+def format_amount(value: Any) -> str:
+    """Thousands-separated number without decimals when whole, e.g. 11,000,000 or 1,234.50."""
+    number = float(value)
+    return f"{number:,.0f}" if number.is_integer() else f"{number:,.2f}"
+
+
+def native_amount_text(amount: Any, currency: Any) -> str:
+    """Native amount with its currency, e.g. '11,000,000 USD'. Never converted or summed here."""
+    if amount is None or not currency:
+        return "not stated"
+    return f"{format_amount(amount)} {currency}"
+
+
+def fx_estimated(currency_code: Any, value_inr: Any) -> bool:
+    """True when the INR figure was converted from the FX table; False for INR-native or no figure."""
+    return value_inr is not None and str(currency_code or "").strip().upper() != "INR"
+
+
+def inr_estimate(amount: Any, currency_code: Any, filing_date: str | None) -> dict[str, Any]:
+    """INR estimate of a native amount (already in units) via the classification FX table, with its FX fields."""
+    outcome = convert_amount_to_inr(amount, "unit", currency_code, filing_date)
+    outcome["fx_estimated"] = fx_estimated(currency_code, outcome["value_inr"])
+    return outcome
+
+
+def _amount_cell(amount: Any, currency: Any, estimate: dict[str, Any]) -> str:
+    """Native amount and currency, then the INR estimate with fx_rate, fx_date, fx_status and fx_estimated."""
+    native = escape(native_amount_text(amount, currency))
+    if estimate["value_inr"] is None:
+        return f"{native}<br><small>INR estimate not available; fx_status {escape(str(estimate['status']))}</small>"
+    return (
+        f"{native}<br>INR estimate {escape(format_amount(estimate['value_inr']))}"
+        f"<br><small>fx_rate {escape(str(estimate['fx_rate']))}; fx_date {escape(str(estimate['fx_date']))}; "
+        f"fx_status {escape(str(estimate['status']))}; fx_estimated: {str(estimate['fx_estimated']).lower()}</small>"
+    )
 
 
 def _top_failure_reasons(rows: list[dict[str, Any]], use_case_profile: bool) -> list[tuple[str, int]]:
@@ -37,7 +75,7 @@ def _top_failure_reasons(rows: list[dict[str, Any]], use_case_profile: bool) -> 
                 counts["Delivery timeline"] += 1
         else:
             if row.get("value_correct") is False:
-                counts["INR order value"] += 1
+                counts["Order value (amount or currency)"] += 1
             if row.get("months_correct") is False:
                 counts["Delivery timeline"] += 1
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3]
@@ -66,8 +104,11 @@ def _render_confusion_matrix(title: str, data: dict[str, Any] | None, note: str)
     )
 
 
-def _render_order_evaluation(result: dict[str, Any]) -> str:
-    """Render a theme-aware score dashboard with per-split results and row-level failures."""
+def _render_order_evaluation(result: dict[str, Any], filing_dates: dict[str, str | None] | None = None) -> str:
+    """Render a theme-aware score dashboard with per-split results and row-level failures.
+
+    filing_dates maps seq_id to the ISO filing date, used only for the FX lookup of non-INR amounts.
+    """
     summary = result["summary"]
     passed = "var(--vscode-testing-iconPassed,#16794b)"
     failed = "var(--vscode-testing-iconFailed,#b42318)"
@@ -183,17 +224,17 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
     value_mismatches = [
         row for row in rows if row.get("value_correct") is False
     ]
-    def mismatch_impact(row):
-        gold_value = row.get("gold_value_inr")
-        predicted_value = row.get("predicted_value_inr")
-        if isinstance(gold_value, (int, float)) and isinstance(predicted_value, (int, float)):
-            return abs(gold_value - predicted_value)
-        return 0
+    filing_dates = filing_dates or {}
+
+    def gold_estimate(row):
+        return inr_estimate(row.get("gold_contract_value"), row.get("gold_currency"), filing_dates.get(row.get("seq_id")))
+
+    def predicted_estimate(row):
+        return inr_estimate(row.get("predicted_contract_value"), row.get("predicted_currency"), filing_dates.get(row.get("seq_id")))
 
     top_value_examples = sorted(
         value_mismatches,
-        key=lambda row: (row.get("predicted_value_inr") is None, mismatch_impact(row)),
-        reverse=True,
+        key=lambda row: (gold_estimate(row)["value_inr"] is None, -(gold_estimate(row)["value_inr"] or 0)),
     )[:5]
     top_value_examples_html = ""
     if top_value_examples:
@@ -208,17 +249,19 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
             example_rows.append(
                 "<tr>"
                 f"<td>{escape(str(row['symbol']))}</td>"
-                f"<td>{escape(str(row['gold_value_inr']))}</td>"
-                f"<td>{escape(str(row['predicted_value_inr']))}</td>"
+                f"<td>{_amount_cell(row.get('gold_contract_value'), row.get('gold_currency'), gold_estimate(row))}</td>"
+                f"<td>{_amount_cell(row.get('predicted_contract_value'), row.get('predicted_currency'), predicted_estimate(row))}</td>"
                 f"<td>{escape(predicted_source)}</td>"
                 f"<td>{escape(str(row.get('predicted_amount_check') or 'not available'))}</td>"
                 "</tr>"
             )
         top_value_examples_html = (
-            "<section><h3>Top 5 real examples: INR value mismatches</h3>"
-            "<p>Missing predicted INR values appear first; the remaining examples are ordered by absolute gold-to-prediction gap. Source amount is shown to help diagnose scale/extraction issues; it is not itself gold-validated.</p>"
+            "<section><h3>Top 5 real examples: largest order amounts with value mismatches</h3>"
+            "<p>Ranked by the gold contract value converted to INR at the filing-date FX rate (INR-native rows need no conversion). "
+            "Rows with no gold amount or no FX rate rank last. Amounts are never summed or ranked across currencies on their raw numbers. "
+            "Source amount is shown to help diagnose scale/extraction issues; it is not itself gold-validated.</p>"
             "<table style='border-collapse:collapse;width:100%'><thead><tr>"
-            "<th>Filing</th><th>Gold INR</th><th>Predicted INR</th><th>Extracted source amount</th><th>Amount check</th>"
+            "<th>Filing</th><th>Gold amount and INR estimate</th><th>Predicted amount and INR estimate</th><th>Extracted source amount</th><th>Amount check</th>"
             f"</tr></thead><tbody>{''.join(example_rows)}</tbody></table></section>"
         )
 
@@ -242,7 +285,7 @@ def _render_order_evaluation(result: dict[str, Any]) -> str:
         f"<p>{escape(failure_reason(row))}</p>"
         f"<p>{escape(row['decision_note'])}</p>"
         + use_case_trace(row)
-        + f"<p>Correct value / Model value: {escape(str(row['gold_value_inr']))} / {escape(str(row['predicted_value_inr']))}; "
+        + f"<p>Correct amount / Model amount: {escape(native_amount_text(row.get('gold_contract_value'), row.get('gold_currency')))} / {escape(native_amount_text(row.get('predicted_contract_value'), row.get('predicted_currency')))}; "
         f"Correct months / Model months: {escape(str(row['gold_execution_months']))} / {escape(str(row['predicted_execution_months']))}</p>"
         + "".join(
             f"<blockquote><b>{escape(citation.get('field',''))} â€” {'PASS' if citation.get('valid') else 'FAIL'}</b> "

@@ -14,20 +14,26 @@ import requests
 
 from graphdb_pipeline import config
 from graphdb_pipeline.ollama_client import OLLAMA_KEEP_ALIVE, _is_hf_qwen35, _tail_ollama_log
+from graphdb_pipeline.order_schema import (
+    CURRENCY_CODES,
+    ORDER_BINDING_STATUSES,
+    ORDER_EVENTS,
+    ORDER_ROLES,
+    ORDER_STAGES,
+    UNIT_ALIASES as _UNIT_ALIASES,
+    UNIT_MULTIPLIER,
+    normalize_contract_period,
+)
 
 
-ORDER_EVENTS = {"new_order", "results_or_order_book", "other"}
 
 
 
-ORDER_ROLES = {"receives_work", "awards_work", "neither"}
 
 
 
-ORDER_STAGES = {"l1_declared", "loa_received", "contract_signed", "empanelment", "ppa", "other", "not_applicable"}
 
 
-ORDER_BINDING_STATUSES = {"confirmed", "pending", "conditional", "unknown", "not_applicable"}
 
 
 EVIDENCE_FIELDS = {"event", "role", "stage", "value_inr", "execution_months", "order_amount", "amount_qualifier", "amount_unit", "currency_code", "duration", "currency", "unit_price", "order_quantity", "capacity", "contract_period", "decision_note"}
@@ -90,7 +96,6 @@ AMOUNT_UNITS = ["unit", "thousand", "lakh", "million", "crore", "billion"]
 
 
 
-CURRENCY_CODES = ["INR", "USD", "EUR", "GBP", "AED", "OMR", "SGD", "SAR", "JPY", "AUD", "CAD", "CHF", "CNY", "other"]
 
 
 
@@ -98,14 +103,9 @@ DURATION_UNITS = ["days", "weeks", "months", "years"]
 
 
 
-UNIT_MULTIPLIER = {"unit": 1, "thousand": 1e3, "lakh": 1e5, "million": 1e6, "crore": 1e7, "billion": 1e9}
 
 
 
-_UNIT_ALIASES = {
-    "k": "thousand", "lac": "lakh", "lacs": "lakh", "lakhs": "lakh", "cr": "crore",
-    "crores": "crore", "mn": "million", "mln": "million", "bn": "billion",
-}
 
 
 
@@ -196,33 +196,6 @@ def convert_duration_to_months(value: Any, unit: str | None) -> int | float | No
     return int(months) if months.is_integer() else months
 
 
-def normalize_contract_period(period: str | None) -> str | None:
-    """Standardize simple tenures without converting units or collapsing multiple terms."""
-    if period is None or period.strip().casefold() in {"", "none", "null", "n/a"}:
-        return None
-    words = {word: str(number) for number, word in enumerate(
-        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()
-    )}
-    match = re.fullmatch(
-        r"(\d+(?:\.\d+)?|[a-z]+)(?:\s*\((\d+(?:\.\d+)?|[a-z]+)\))?"
-        r"(?:\s*-\s*|\s+)(?:calendar\s+)?(day|week|month|year)s?(?:\s+term)?",
-        period.strip().casefold(),
-    )
-    if not match:
-        return period.strip()
-    number, repeated, unit = match.groups()
-    number = words.get(number, number)
-    if not number[0].isdigit():
-        return period.strip()
-    amount = Decimal(number)
-    if repeated:
-        repeated = words.get(repeated, repeated)
-        if not repeated[0].isdigit() or Decimal(repeated) != amount:
-            return period.strip()
-    formatted = format(amount, "f")
-    if "." in formatted:
-        formatted = formatted.rstrip("0").rstrip(".")
-    return f"{formatted} {unit if amount == 1 else unit + 's'}"
 
 
 

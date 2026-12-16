@@ -8,6 +8,16 @@ from graphdb_pipeline.inference import (
     _AnonymousHubNoticeFilter,
     _ExpectedTiedWeightReportFilter,
 )
+from graphdb_pipeline.order_schema import native_amount
+
+
+def _assert_native_amount(test, prediction, expected_native):
+    """The scorer reads order_amount x amount_unit (native currency); check that basis next to the legacy INR value."""
+    native = native_amount(prediction["order_amount"], prediction["amount_unit"])
+    if expected_native is None:
+        test.assertIsNone(native)
+    else:
+        test.assertAlmostEqual(native, expected_native, places=2)
 
 
 class InferenceLogFilterTests(unittest.TestCase):
@@ -343,6 +353,8 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["currency_code"], "INR")
         self.assertEqual(prediction["amount_qualifier"], "lower_bound")
         self.assertEqual(prediction["value_inr"], 18_000_000_000)
+        _assert_native_amount(self, prediction, 18_000_000_000)
+        self.assertEqual(prediction["currency_code"], "INR")
         diagnostics = prediction["numeric_diagnostics"]
         self.assertIsNone(diagnostics["model_output"]["order_amount"])
         self.assertEqual(diagnostics["postprocessed"]["order_amount"], 1800)
@@ -379,6 +391,7 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["currency_code"], "INR")
         self.assertEqual(prediction["amount_unit"], "crore")
         self.assertEqual(prediction["value_inr"], 440_000_000)
+        _assert_native_amount(self, prediction, 440_000_000)
 
     def test_multiline_currency_and_amount_are_verified_from_normalized_passage(self):
         document = {"symbol": "EXAMPLE", "seq_id": "1", "filing_id": "one", "split": "test"}
@@ -463,6 +476,7 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["amount_unit"], "unit")
         self.assertEqual(prediction["amount_check"], "found")
         self.assertEqual(prediction["value_inr"], 16290315000)
+        _assert_native_amount(self, prediction, 16290315000)
 
     @patch.object(classification.config, "EXPERIMENTAL_AWARD_EXTRACTION", True)
     def test_event_citation_recovery_requires_label_specific_source_text(self):
@@ -542,6 +556,8 @@ class OllamaClassificationTests(unittest.TestCase):
                 ):
                     prediction = classification._classify_once(document, evidence, "test-model", "http://localhost:11434")
                 self.assertEqual(prediction["value_inr"], expected_inr)
+                if expected_inr is not None:
+                    _assert_native_amount(self, prediction, expected_inr)
                 self.assertEqual(prediction["execution_months"], expected_months)
 
     def test_unverified_amount_triggers_one_targeted_retry_even_with_valid_event(self):
@@ -633,6 +649,7 @@ class OllamaClassificationTests(unittest.TestCase):
         self.assertEqual(prediction["status"], "ok")
         self.assertEqual(prediction["order_amount"], 30_450_000)
         self.assertEqual(prediction["value_inr"], 30_450_000)
+        _assert_native_amount(self, prediction, 30_450_000)
         self.assertEqual(prediction["execution_months"], 6)
         self.assertTrue(all(citation["valid"] for citation in prediction["citations"]))
         self.assertEqual(prediction["telemetry"]["model_response_count"], 2)
@@ -691,6 +708,7 @@ class OllamaClassificationTests(unittest.TestCase):
             expected_qualifier = {"not_asserted": "other", None: "exact"}.get(qualifier, qualifier)
             self.assertEqual(prediction["amount_qualifier"], expected_qualifier)
             self.assertEqual(prediction["value_inr"], expected)
+            _assert_native_amount(self, prediction, expected)
 
     def _classify_amount_case(self, *, text, event_quote, order_amount, unit, currency,
                               qualifier="approximate", citations=()):

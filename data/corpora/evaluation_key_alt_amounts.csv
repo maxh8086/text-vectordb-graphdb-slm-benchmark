@@ -1,0 +1,5 @@
+seq_id,ordinal,symbol,role,currency,contract_value,basis,fx_estimated,source_quote,pdf_file
+106849534,1,POWERMECH,non_primary_equivalent,INR,4920000000,stated,false,"Aggregating to USD 52,119,109 equivalent to ~ INR 492 Crores* (excluding taxes)",pdf_files/106849534.pdf
+106462445,1,HFCL,non_primary_equivalent,INR,6561000000,stated,false,"worth ~USD 72.96 million (equivalent to ~INR 656.10 crore)",pdf_files/106462445.pdf
+106528761,1,IONEXCHANG,non_primary_equivalent,INR,17300000000,stated,false,"aggregating to OMR 73.46 Million for a period of twenty years (approximately INR 1,730 crores for twenty years)",pdf_files/106528761.pdf
+106646041,1,SAIPARENT,non_primary_equivalent,INR,1045000000,stated,false,"purchase order valued at USD 11 million at an exchange rate of Rs. 95/- (Rs. 104.50 Crores)",pdf_files/106646041.pdf

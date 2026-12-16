@@ -1,5 +1,9 @@
 # Changelog
 
+## v5.0.9
+
+- S0c gate, post-gate data work: D4 relabels on seven rows (contract_value and currency from the filings: POWERMECH, SAIPARENT, NEWGEN, HFCL x2, IONEXCHANG, RITES); SEAMEC 106471487 reverted to `other` (LoA issued to a subcontractor, not received); D9 held-out set decided (frozen 35 filings, labeller Sonnet); sidecar `evaluation_key_alt_amounts.csv` for the four mixed-currency rows (not scored); pre-X4 snapshot kept local (git-ignored); X1 characterization tests (tests/test_characterization_schema.py); X6 regenerate_evaluation_key.py retired (refuses to run). Scoring unchanged on run 47b841cb (121/113/118). Branch `feat/v5.0.9-d4-gold-sidecar-x1-x6`.
+
 ## v5.0.7
 
 - Gold four-row apply: native amounts for SUBEXLTD (1250000 USD), STLTECH (288000000 USD), HLEGLAS (20560000 EUR) and SEAMEC (new_order, 3250000 USD) in new non-gated `contract_value` and `currency` key columns; ISO `currency_iso` in the fields file; `value_inr` unchanged. Branch `fix/v5.0.7-gold-four-rows`.

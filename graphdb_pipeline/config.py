@@ -27,4 +27,4 @@ PLAIN_OVERFLOW_FRACTION = None
 PLAIN_TEXT_NUM_CTX = None
 VECTOR_BATCH_SIZE = None
 VECTOR_COLLECTION_NAME = None
-VECTOR_QUERY = None
+VECTOR_QUERY = "Decide whether this filing reports a qualifying order received by the listed company. Find the award stage, stated order value, and primary execution or completion period. Exclude capacity, tariffs, O&M, warranty, and contract or PPA tenure."

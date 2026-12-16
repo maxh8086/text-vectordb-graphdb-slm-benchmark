@@ -138,11 +138,13 @@ def retrieve_vector_order_evidence(
     document: dict[str, str],
     collection,
     max_nodes: int = 24,
-    max_chars: int = 18000,
+    max_chars: int | None = None,
     query: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve cosine-nearest passages from one filing and preserve source-node provenance."""
     global _vector_query_embedding
+    if max_chars is None:
+        max_chars = config.MAX_EVIDENCE_CHARS_PER_CALL
     if max_nodes < 1 or max_chars < 1:
         raise ValueError("max_nodes and max_chars must both be positive")
     if collection.count() == 0:

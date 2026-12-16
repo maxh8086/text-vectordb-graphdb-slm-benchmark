@@ -61,6 +61,8 @@ class RunHistoryTests(unittest.TestCase):
             self.assertIn("+14.0 pp", html)
             self.assertIn("embed-v1 → embed-v2", html)
             self.assertIn("Latest run per model", html)
+            self.assertNotIn("{latest_headers}", html)
+            self.assertNotIn("{delta_headers}", html)
 
     def test_empty_history_has_clear_message(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

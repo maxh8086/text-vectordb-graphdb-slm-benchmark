@@ -8,7 +8,7 @@
 
 The V5 benchmark sends 149 scored NSE/BSE order filings (PDFs in `data/corpora/pdf_files/`)
 through three retrieval methods that all feed the same local Ollama classifier
-(`graphdb_pipeline/classification.py`, structured JSON: event, value_inr, execution_months, stage, quotes):
+(`graphdb_pipeline/classification.py`, structured JSON: event, value_inr (to become native contract_value plus ISO currency, see `docs/egm/specs/v5.0.6_schema_decisions.md`), execution_months, stage, quotes):
 
 - **Plain Text** (`graphdb_pipeline/baselines.py`): whole filing text, page by page.
 - **Vector** (`graphdb_pipeline/vector_store.py`): Chroma + all-MiniLM-L6-v2 over the graph's content nodes, one fixed query, top-24.

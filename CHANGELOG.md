@@ -1,5 +1,9 @@
 # Changelog
 
+## v5.0.6
+
+- X0 schema decisions (docs only): design brief for replacing value_inr with native contract_value plus ISO currency, decision record D1-D10 (D4, D8a, D9, D10 open), README and hypothesis wording points at the target rule. No code or gold change. Branch `docs/v5.0.6-schema-decisions`.
+
 ## v5.0.5
 
 - S0b gold: FX values for SUBEXLTD, STLTECH, HLEGLAS at the filing-date table rate; REPL fields row filled from the scanned PDF; README labelling rule against blank rows; completeness test for the gold key. Branch `fix/v5.0.5-s0b-gold`.

@@ -28,7 +28,7 @@ Currency column from evaluation_key_fields.csv; FX rate not provided. Rates are 
 - Passage: "Around USD 1.25 Million"; "The contract spans a period of 3 years."
 - FX: USD 1.25M at rate R on date D (user to confirm rate and date).
 - Proposed options: (a) keep gold blank value; (b) value_inr = 1.25M x R; execution months stay blank (3 years is tenure).
-- User decision: ____
+- User decision (2026-12-16): (b) fill at fx_rates_inr.csv filing-date rate; value_inr = 113175000 (USD 1.25M x 90.54 on 2026-02-10). Applied in v5.0.5.
 
 ### A2. STLTECH, seq 106761659 (finding27f), PDF 106761659.pdf
 - Gold: new_order; value_inr blank; execution_months blank; currency USD; contract_period 3 years.
@@ -36,7 +36,7 @@ Currency column from evaluation_key_fields.csv; FX rate not provided. Rates are 
 - Passage: "Approximately USD 288 Million"; "can be extended by further two years with".
 - FX: USD 288M at rate R on date D (user to confirm rate and date).
 - Proposed options: (a) keep blank value; (b) value_inr = 288M x R.
-- User decision: ____
+- User decision (2026-12-16): (b) fill at fx_rates_inr.csv filing-date rate; value_inr = 27472320000 (USD 288M x 95.39 on 2026-08-29). Applied in v5.0.5.
 
 ### A3. HLEGLAS, seq 106773997 (finding27f), PDF 106773997.pdf
 - Gold: new_order; value_inr blank; execution_months blank; currency Euro.
@@ -44,7 +44,7 @@ Currency column from evaluation_key_fields.csv; FX rate not provided. Rates are 
 - Passage: "awarded to HST is valued at approx. Euro 20.56 million."
 - FX: EUR 20.56M at rate R on date D (user to confirm rate and date).
 - Proposed options: (a) keep blank value; (b) value_inr = 20.56M x R.
-- User decision: ____
+- User decision (2026-12-16): (b) fill at fx_rates_inr.csv filing-date rate; value_inr = 2264386600 (EUR 20.56M x 110.135535 on 2026-09-08). Applied in v5.0.5.
 
 ### A4. SEAMECLTD, seq 106471487 (finding27d), PDF 106471487.pdf
 - Gold: other; value_inr blank; execution_months blank; currency USD.

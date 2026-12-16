@@ -104,7 +104,7 @@ finding27f,106469337,VSTL,new_order,188700000,,true
 finding27f,106471613,GPTINFRA,new_order,18044800000,36,true
 finding27f,106491911,HILINFRA,new_order,3287777777,12,true
 finding27f,106528761,IONEXCHANG,new_order,17300000000,,true
-finding27f,106528782,SUBEXLTD,new_order,,,true
+finding27f,106528782,SUBEXLTD,new_order,113175000,,true
 finding27f,106530063,KERNEX,new_order,4111700000,12,true
 finding27f,106537892,KNRCON,new_order,21630700000,36.5,true
 finding27f,106542690,SIGNPOST,new_order,4500000000,,true
@@ -130,8 +130,8 @@ finding27f,106735931,SOUTHWEST,new_order,66400000,6,true
 finding27f,106739630,REPL,new_order,82000000,24,true
 finding27f,106749272,ABCOTS,new_order,101700000,,true
 finding27f,106755609,NBCC,other,4165300000,,true
-finding27f,106761659,STLTECH,new_order,,,true
-finding27f,106773997,HLEGLAS,new_order,,,true
+finding27f,106761659,STLTECH,new_order,27472320000,,true
+finding27f,106773997,HLEGLAS,new_order,2264386600,,true
 finding27f,106781590,BMWVENTLTD,new_order,729360950,1.87,true
 finding27f,106792568,VASCONEQ,new_order,6607900000,30,true
 finding27f,106802104,SOLARWORLD,new_order,787500000,,true

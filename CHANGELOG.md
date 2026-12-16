@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- v5.0.1 notebook pipeline reorganization and README update (branch chore/v5.0.1-notebook-pipelines): added V5_Notebook_Comparison.html and filled the 093ea01 results.
+
 ### V5 — resilient amount and role verification
 
 - Normalize comma-decimal and OCR-corrupted amount quotes, and verify monetary amounts across line breaks. Prevent expanded rupee figures from being multiplied by an unsupported lakh/crore scale, and coerce buyer-side or unrelated roles away from `new_order`.

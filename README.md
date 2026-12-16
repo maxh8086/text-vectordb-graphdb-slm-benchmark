@@ -4,6 +4,8 @@
 
 **Did the listed company receive a commercial order or award, what amount and currency did the filing disclose, and what delivery or contract timeline was stated?** This is an extraction and rough order-book sizing use case—not a forecast of realized revenue, margin, execution success, or final collected value. We compare three ways to provide filing evidence to a small language model: plain text reads the whole filing, vector search selects semantically similar passages, and graph search uses keywords and filing structure.
 
+**Bottom line:** The most accurate configuration is Qwen 3.5 9B Q8 draft with plain text (79.9% fully correct, 97.0% retention), but it takes about 54 seconds per filing. The best balance of speed and accuracy is Gemma 4 E4B draft with graph search (69.1% fully correct, 100.0% retention, 8.3 seconds per filing). No configuration meets the 95% fully-correct target, so none is ready for production; see the [V5 notebook comparison](data/v5_local/reports/V5_Notebook_Comparison.html).
+
 ```mermaid
 flowchart TD
     A["Same source filing"] --> T["Plain text: read all extracted pages"]
@@ -41,11 +43,9 @@ Use the following keyword tiers to prioritize and label the gold set. Keywords a
 
 **Alignment note:** the existing V5 `evaluation_key.csv` and saved INR-value/combined-row scores were built for an earlier scoring contract (including INR-normalized amount comparison). They are useful historical results but do **not** fully measure this revised objective. The evaluator now supports optional `use_case_role`, `use_case_stage`, `use_case_binding_status`, `use_case_conditions`, `source_amount`, `source_currency`, `source_scale`, and `source_qualifier` gold columns and reports direction, milestone, binding-status, conditions, source-amount, incoming-award precision/recall/F1, and core-row metrics when those labels are present. Before claiming the benchmark answers this problem statement, review the gold set for direction and B-stage milestones, populate those source-verified labels, and rerun the benchmark. Do not infer labels from model output or interpret a prior INR-accuracy score as source-amount capture.
 
-**Graph search got four more filings fully right than either alternative** in the saved 25-filing Gemma run. The clearest difference was delivery time. Graph and plain text tied on identifying the event and matching the amount, but graph matched all 21 execution periods in the answer key, compared with 17 for plain text. Graph also made more follow-up searches.
-
 ### Which models are we comparing, and why?
 
-We plan to run **three model families in four configurations**. Each configuration answers the same business questions three ways: reading the whole filing, searching by meaning (Vector DB), and searching by keyword and document structure (Graph DB). That gives us **12 comparisons**. The Gemma figures below are preliminary; the [final results table](#final-results-and-observations) is reserved for full runs.
+We plan to run **three model families in six configurations**. Each configuration answers the same business questions three ways: reading the whole filing, searching by meaning (Vector DB), and searching by keyword and document structure (Graph DB). That gives us **18 comparisons**. The full-corpus results (150 filings, 149 scored) are recorded for five of the six configurations at git 093ea01 (Qwen 3.5 9B without drafting has no completed run) in the results table under "Final results and observations" and in data/v5_local/reports/V5_Notebook_Comparison.html.
 
 | Model configuration | What we want to learn |
 |---|---|
@@ -53,10 +53,26 @@ We plan to run **three model families in four configurations**. Each configurati
 | Qwen 3.5 9B without drafting | How accurately does Qwen identify incoming orders, amounts and delivery periods with each source of evidence? |
 | Qwen 3.5 9B with drafting | Can the same Qwen model finish faster without losing accuracy or increasing the need for human review? |
 | LFM3-Omni 2B | Can a smaller model meet the same quality targets with less memory? Does selecting passages help it more than reading the full filing? |
+| Gemma 4 E4B fine-tuned (IQ4_XS) | Does a fine-tuned Gemma do better than the base Gemma draft? |
+| LFM3 1.7B (HF) | How does a small non-Omni LFM3 compare on runtime and accuracy? |
 
-With **drafting**, a smaller model proposes text that the main model checks before accepting it. This is a speed experiment, not a second opinion on the filing. Compare the two Qwen runs with the same main model and settings to isolate drafting. All four configurations receive text, including text read from scanned pages, not the original page images.
+With **drafting**, a smaller model proposes text that the main model checks before accepting it. This is a speed experiment, not a second opinion on the filing. Compare the two Qwen runs with the same main model and settings to isolate drafting. All six configurations receive text, including text read from scanned pages, not the original page images.
 
 ### What changed in the results?
+
+**Full-corpus results (093ea01, 149 scored filings)**
+
+| Configuration | Best method | Fully correct | Orders retained | Seconds per filing |
+|---|---|---:|---:|---:|
+| Qwen 3.5 9B Q8 draft | Plain text | 79.9% | 97.0% | 53.8 |
+| Gemma 4 E4B fine-tuned (IQ4_XS) | Plain text | 75.2% | 96.2% | 48.2 |
+| Gemma 4 E4B draft | Graph DB | 69.1% | 100.0% | 8.3 |
+| LFM3 1.7B (HF) | Vector DB | 50.3% | 98.5% | 8.3 |
+| LFM3-Omni 2B Q4_K_M | Plain text | 33.6% | 97.7% | 11.7 |
+
+No configuration reaches the 95% fully-correct target; only Gemma 4 E4B draft (Plain and Graph) and LFM3 HF/Omni Vector reach the 98% retention target.
+
+#### Historical 25-filing check (git dee9b45, not comparable to the full run)
 
 | Saved Gemma run, 13 Dec 2026 | Plain text | Vector search | Graph search |
 |---|---:|---:|---:|
@@ -81,6 +97,8 @@ flowchart TD
 For example, a correct new-order label and amount still do not pass the row if the filing gives a completion duration and the prediction leaves it blank. Contract tenure is scored separately.
 
 An earlier 25-filing check recorded **64%** fully correct for plain text and **88%** for graph. In the saved run, plain text scored **72%** (up 8 percentage points) and graph stayed at **88%**. Plain-text execution-time accuracy went from 76.2% to 81.0%. These are observations from small runs, not a controlled test of individual prompt changes. To measure the effect of any one change, rerun the same filings with the same model and settings, switching only that change on and off. The full benchmark has 150 filings, 149 eligible for scoring.
+
+**Graph search got four more filings fully right than either alternative** in the saved 25-filing Gemma run. The clearest difference was delivery time. Graph and plain text tied on identifying the event and matching the amount, but graph matched all 21 execution periods in the answer key, compared with 17 for plain text. Graph also made more follow-up searches.
 
 ### Why a correct number could look wrong
 
@@ -173,8 +191,8 @@ The `data/corpora` benchmark corpus (PDFs, manifest, evaluation keys, and FX rat
 ## Run in Google Colab
 
 1. In Colab, choose **Runtime → Change runtime type → T4 GPU** (or another CUDA GPU). Generation requires a CUDA GPU; only embeddings may fall back to CPU.
-2. Open `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v3.ipynb` in Colab and run from the top. Dependency setup installs only missing packages. The project bootstrap clones this public repository into the Colab runtime, where its corpus and graph store remain available for the session; there is no token or ZIP upload.
-3. By default the notebook uses `gemma4-q4km` through Ollama. Before evaluation it checks that the server responds, confirms the selected model is downloaded (pulling it if needed), and sends a short chat smoke test. Ollama is launched with a 32K context, Flash Attention, and Ollama's default F16 KV cache. Set `MODEL_PRESET=qwen35-q4km` to switch to Qwen 3.5 9B Q4_K_M. For the custom Gemma 4 GGUF, classification uses basic JSON mode plus Python-side validation rather than Ollama's full JSON-schema grammar, and caps the request context at 32K. Ollama keeps model files in its own cache; the first pull downloads several gigabytes. Requests allow up to 600 seconds by default; override with `OLLAMA_REQUEST_TIMEOUT_SECONDS` if needed.
+2. Open the historical V3 notebook `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v3.ipynb` (on branch `v4-text-image`, not in `v5-local`) in Colab and run from the top. Dependency setup installs only missing packages. The project bootstrap clones this public repository into the Colab runtime, where its corpus and graph store remain available for the session; there is no token or ZIP upload.
+3. By default the V3 notebook uses `gemma4-q4km` through Ollama. The current V5 notebooks use the tags listed in the V5 local benchmark section. Before evaluation it checks that the server responds, confirms the selected model is downloaded (pulling it if needed), and sends a short chat smoke test. Ollama is launched with a 32K context, Flash Attention, and Ollama's default F16 KV cache. Set `MODEL_PRESET=qwen35-q4km` to switch to Qwen 3.5 9B Q4_K_M. For the custom Gemma 4 GGUF, classification uses basic JSON mode plus Python-side validation rather than Ollama's full JSON-schema grammar, and caps the request context at 32K. Ollama keeps model files in its own cache; the first pull downloads several gigabytes. Requests allow up to 600 seconds by default; override with `OLLAMA_REQUEST_TIMEOUT_SECONDS` if needed.
 4. Each full Colab run clones GitHub `main` into a fresh directory under `/content`, prints the commit ID, and imports the pipeline from that clone. Previous directories and their databases are left untouched; clones use additional disk space until the runtime is reset. Ollama's model cache is separate and is reused. To switch to a new checkout, run from the top rather than rerunning just an evaluation cell.
 
 The Qwen 3.5 preset disables thinking for both preflight and filing classification so the model can return a visible answer. Preflight allows up to 128 generated tokens; classification uses a separate output budget for structured JSON. Empty or malformed classification responses report the model, stop reason, and token counts when available.
@@ -238,13 +256,13 @@ For a fair comparison, hold the model, prompt, gold key, and run settings fixed.
 
 ### Which method is best suited to this use case?
 
-**Vector DB is the best current choice for the next pilot of stock-exchange filing extraction.** The task is to identify incoming orders and extract their value and completion time from filings that use different wording. Similarity search can surface relevant passages across those variations, and Vector DB had the highest combined row accuracy in the saved full Gemma comparison. This is a pilot recommendation, not a production sign-off.
+**For this use case, Plain Text or Graph DB is the better choice, and Vector DB was the lowest of the three methods in four of the five completed configurations at git 093ea01.** The task is to identify incoming orders and extract their value and completion time from stock-exchange filings. Graph DB stayed within 4.0 points of Plain Text in every configuration. The working configuration is Gemma 4 E4B draft with Graph DB (69.1% fully correct, 100.0% real-order retention). This is a working recommendation, not a production sign-off.
 
-- **Pick Vector DB when combined accuracy is the priority.** In the latest saved full run, rescored on the current gold key, it led on combined row accuracy: **97/149 (65.1%)**, versus **96/149 (64.4%)** for Graph DB and **92/149 (61.7%)** for Plain Text. A one-row lead over Graph DB is not enough to declare a general winner.
-- **Pick Plain Text as the baseline or simplest option.** It avoids building an evidence index and had the shortest per-method processing time in that same run (11.1 minutes versus 12.5 for Vector DB and 15.4 for Graph DB, excluding shared setup). Prefer it when that simplicity matters more than the observed accuracy difference, or when you want to check whether retrieval omitted a passage.
-- **Pick Graph DB when labeled table rows and filing structure are especially important.** Test it on the filings where structure is expected to help; keep it over Vector DB only if those gains justify the extra processing time for your workload.
+- **Gemma 4 E4B draft with Graph DB** is the working configuration: 69.1% fully correct, 100.0% retention, 20.6 minutes, and no invalid structured responses. Plain Text with the same model had 65.1% and 100.0%, so the 4.0-point gap is within noise.
+- **Qwen 3.5 9B Q8 draft** is the most accurate configuration (79.9% with Plain Text, 97.0% retention), but its runs took 129.5 to 140.7 minutes, about 6 to 7 times the Gemma draft runs.
+- **Vector DB** was lower than Plain Text in four of five configurations (by 2.1 to 6.1 points). It was the best method only for LFM3 1.7B via HF (50.3% against 47.0%, with 98.5% retention).
 
-**Production recommendation:** None of the three met the 95% combined row-accuracy target in this run. Keep Vector DB as the leading candidate for the next controlled comparison, and keep Plain Text as the baseline. Use results from the same gold key to confirm the choice before deploying.
+**Production recommendation:** None of the configurations met the 95% fully-correct target in this run. Keep Gemma 4 E4B draft with Graph DB as the working configuration for the next controlled comparison. Before deploying, confirm it on the same gold key and add the Qwen 3.5 9B run without draft.
 
 ## V5 local benchmark
 
@@ -362,7 +380,18 @@ The reported score is an **end-to-end pipeline result**, not a model-only score.
 
 For diagnosis, compare the same filings and gold-key version, then inspect stages in order: PDF/OCR text → retrieved passages and hint snippets → raw model fields and citations → post-processed values → field-level and row-level scores. Keep the model, prompt, context/generation limits, extraction-pass count, and gold key fixed when testing a retrieval change. To test a model change, hold retrieval and the remaining settings fixed. Report retrieval coverage/relevance, quote validity, event/amount/month accuracy, row accuracy, and technical-error counts separately; do not attribute an end-to-end score movement to the model alone.
 
-Four V5 local notebooks use the same shared extraction, evaluation, and reporting code: [Gemma 4 E4B draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_local.ipynb), [Qwen 3.5 9B Q4_K_M without draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_qwen.ipynb), [Qwen 3.5 with draft](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_qwen_draft.ipynb), and [LFM3-Omni-2B Q4_K_M](./Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v5_lfm3_omni.ipynb). All four use Ollama; each notebook has a model-specific default tag and supports `OLLAMA_MODEL` override. The installed Qwen draft tag `qwen35-9b-q8-draft-f27n50:latest` already includes a `DRAFT` directive in its Modelfile (`ollama show --modelfile qwen35-9b-q8-draft-f27n50:latest`), so no separate Modelfile creation is needed for this installation. Open the selected notebook from this checkout in VS Code, use the `GraphDB venv` Python kernel, and ensure Ollama is running. All four use CPU OCR and embeddings, one model request at a time, and a shared 32,768-token context by default (`V5_NUM_CTX` overrides it). Both `SAMPLE_SIZE` and `MAX_FILINGS_TO_RUN` default to `None` in each notebook, which selects the full loaded corpus. For a safe initial smoke test, set both run limits to a small value such as `2`; restore both to `None` for the full run. Each filing defaults to one extraction pass; set `V5_ENSEMBLE_EXTRACTION_PASSES=2` before starting the kernel to add a second independent verification pass. Evidence sent to each model call is capped at 18,000 characters by default and spread across up to 32 passages; set `V5_MAX_EVIDENCE_CHARS_PER_CALL` before starting the kernel to adjust the budget or `0` to disable it. Ollama generation is capped at 2,400 tokens by default (`V5_MAX_GENERATION_TOKENS` overrides it); concise decision notes and a small citation limit help avoid truncated JSON. Conflicts or invalid evidence can still trigger one bounded ReAct search and adjudication pass, so the default is at most three model calls per filing instead of four. The character budget is an approximation of tokens; increasing generation tokens addresses output truncation, not an oversized input prompt. Per-filing and aggregate results report response time, prompt/generation tokens and throughput, model-call counts, evidence volume/citations, retrieval timings, and quality metrics. Per-method Python/inference-server RAM and CPU, plus system GPU utilization/memory, are sampled when supported; unavailable metrics are reported explicitly. Run the final notebook cell to save predictions, citations, evaluation, telemetry, run configuration, and preprocessing/index timings to a timestamped JSON file under `data/v5_local/results/` and an independent HTML comparison under `data/v5_local/reports/`. The HTML filename identifies the Text/Vector/Graph comparison, notebook version, UTC timestamp, and run ID; it is written as a file, not embedded into notebook output. Data generated by the run stays in `data/v5_local/`, separate from V4. To build a cumulative, model-aware history from all saved JSON reports, run `python scripts/build_run_history.py`; this regenerates `data/v5_local/reports/Run_History_Comparison.html` with the latest run per model, sequential same-model metric deltas, and per-run/per-retrieval-method summaries. It is safe to rerun: the page is rebuilt from run IDs rather than appending duplicate rows. The inference model and embedding model are both shown so retrieval changes are visible when interpreting cross-run deltas. Each saved prediction also retains its bounded regex amount/duration hints, raw model numeric fields, post-processed values, and the same diagnostics for extraction, independent-verification, and adjudication attempts. Missing order amounts or execution durations with relevant hints, and multiple competing numeric hints, trigger the existing single bounded ReAct search and adjudication pass; unrelated periods such as warranty or tenure still require source-context verification.
+Six V5 local notebooks use the same shared extraction, evaluation, and reporting code. All six use Ollama, and each supports an `OLLAMA_MODEL` override.
+
+| Notebook | Default Ollama tag | Full run at 093ea01 |
+|---|---|---|
+| [Gemma 4 E4B draft](./Text_vs_VectorDB_vs_GraphDB_Pipeline_Gemma4-E4B_v5.ipynb) | `gemma-4-E4B-it-draft:Q4_K_M` | Yes |
+| [Gemma 4 E4B fine-tuned](./Text_vs_VectorDB_vs_GraphDB_Pipeline_Gemma4-E4B-FineTuned_v5.ipynb) | `hf.co/maxh8086/gemma-stock-market-expert:IQ4_XS` | Yes |
+| [Qwen 3.5 9B without draft](./Text_vs_VectorDB_vs_GraphDB_Pipeline_Qwen3.5-9B_v5.ipynb) | `hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M` | No (outputs stop before the final report cell) |
+| [Qwen 3.5 9B with draft](./Text_vs_VectorDB_vs_GraphDB_Pipeline_Qwen35-9b-Draft%28Speculative%20Decoding%29_v5.ipynb) | `qwen35-9b-q8-draft-f27n50:latest` | Yes |
+| [LFM3 1.7B via HF](./Text_vs_VectorDB_vs_GraphDB_Pipeline_LFM3_1.7b_v5.ipynb) | `lfm3-hf` | Yes |
+| [LFM3-Omni-2B Q4_K_M](./Text_vs_VectorDB_vs_GraphDB_Pipeline_LFM3-Omni2B_v5.ipynb) | `hf.co/LiquidAI/LFM3-Omni-2B-GGUF:Q4_K_M` | Yes |
+
+The installed Qwen draft tag `qwen35-9b-q8-draft-f27n50:latest` already includes a `DRAFT` directive in its Modelfile (`ollama show --modelfile qwen35-9b-q8-draft-f27n50:latest`), so no separate Modelfile creation is needed for this installation. Open the selected notebook from this checkout in VS Code, use the `GraphDB venv` Python kernel, and ensure Ollama is running. All six use CPU OCR and embeddings, one model request at a time, and a shared 32,768-token context by default (`V5_NUM_CTX` overrides it). Both `SAMPLE_SIZE` and `MAX_FILINGS_TO_RUN` default to `None` in each notebook, which selects the full loaded corpus. For a safe initial smoke test, set both run limits to a small value such as `2`; restore both to `None` for the full run. Each filing defaults to one extraction pass; set `V5_ENSEMBLE_EXTRACTION_PASSES=2` before starting the kernel to add a second independent verification pass. Evidence sent to each model call is capped at 18,000 characters by default and spread across up to 32 passages; set `V5_MAX_EVIDENCE_CHARS_PER_CALL` before starting the kernel to adjust the budget or `0` to disable it. Ollama generation is capped at 2,400 tokens by default (`V5_MAX_GENERATION_TOKENS` overrides it); concise decision notes and a small citation limit help avoid truncated JSON. Conflicts or invalid evidence can still trigger one bounded ReAct search and adjudication pass, so the default is at most three model calls per filing instead of four. The character budget is an approximation of tokens; increasing generation tokens addresses output truncation, not an oversized input prompt. Per-filing and aggregate results report response time, prompt/generation tokens and throughput, model-call counts, evidence volume/citations, retrieval timings, and quality metrics. Per-method Python/inference-server RAM and CPU, plus system GPU utilization/memory, are sampled when supported; unavailable metrics are reported explicitly. Run the final notebook cell to save predictions, citations, evaluation, telemetry, run configuration, and preprocessing/index timings to a timestamped JSON file under `data/v5_local/results/` and an independent HTML comparison under `data/v5_local/reports/`. The HTML filename identifies the Text/Vector/Graph comparison, notebook version, UTC timestamp, and run ID; it is written as a file, not embedded into notebook output. Data generated by the run stays in `data/v5_local/`, separate from V4. To build a cumulative, model-aware history from all saved JSON reports, run `python scripts/build_run_history.py`; this regenerates `data/v5_local/reports/Run_History_Comparison.html` with the latest run per model, sequential same-model metric deltas, and per-run/per-retrieval-method summaries. It is safe to rerun: the page is rebuilt from run IDs rather than appending duplicate rows. The inference model and embedding model are both shown so retrieval changes are visible when interpreting cross-run deltas. Each saved prediction also retains its bounded regex amount/duration hints, raw model numeric fields, post-processed values, and the same diagnostics for extraction, independent-verification, and adjudication attempts. Missing order amounts or execution durations with relevant hints, and multiple competing numeric hints, trigger the existing single bounded ReAct search and adjudication pass; unrelated periods such as warranty or tenure still require source-context verification.
 
 Check ingestion errors and `context_overflow` before comparing scores. `V5_NUM_CTX` overrides the context for all methods; raising it increases memory use.
 
@@ -410,7 +439,7 @@ For a small smoke test, set `SAMPLE_SIZE = 2` and `MAX_FILINGS_TO_RUN = 2` befor
 
 ## V4 text + image notebooks
 
-Two separate V4 notebooks are provided: `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v4_gemma.ipynb` (Gemma draft preset) and `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v4_qwen.ipynb` (Qwen 3.5 preset). Both use pypdfium2 to render and retain page images, pdfplumber for native text and tables, and docTR OCR for pages with little native text. OCR output is retained as evidence even when noisy. Page images are linked to filings in Kùzu; the model receives OCR/native text rather than image pixels. OCR runs on CPU in batches of up to two pages, and PDF page resources are released as each page finishes. V4 uses a 256 MiB Kùzu buffer pool and keeps graph data in Kùzu rather than duplicating it in Python. Filing classification uses `BATCH_SIZE = 5`.
+The V4 notebooks are on branch `v4-text-image` and are not in `v5-local`. Two separate V4 notebooks are provided: `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v4_gemma.ipynb` (Gemma draft preset) and `Text_vs_VectorDB_vsGraphDB_processing_using_SLM_v4_qwen.ipynb` (Qwen 3.5 preset). Both use pypdfium2 to render and retain page images, pdfplumber for native text and tables, and docTR OCR for pages with little native text. OCR output is retained as evidence even when noisy. Page images are linked to filings in Kùzu; the model receives OCR/native text rather than image pixels. OCR runs on CPU in batches of up to two pages, and PDF page resources are released as each page finishes. V4 uses a 256 MiB Kùzu buffer pool and keeps graph data in Kùzu rather than duplicating it in Python. Filing classification uses `BATCH_SIZE = 5`.
 
 The V4 notebooks default to the full corpus (`SAMPLE_SIZE = None` and `MAX_FILINGS_TO_RUN = None`). For a two-filing smoke test, set `SAMPLE_SIZE = 2` before corpus setup. They retain evidence-backed contract amounts independently of event classification. The Gemma and Qwen variants retry transient Ollama model-list failures up to three attempts.
 
@@ -440,6 +469,8 @@ See the [changelog](CHANGELOG.md) for the rollback checkpoint and changes to evi
 
 The saved full Gemma run `d69befcab0554b558c4479af4acc143b`, rescored on the current gold key, had these mutually exclusive failures. A new-order row must match event, INR value, and execution months to pass.
 
+**Historical note:** run `d69befcab0554b558c4479af4acc143b` was recorded at git revision `e68036d`. It is not one of the 093ea01 runs and is not part of the comparison in [Which combinations met the quality targets?](#which-combinations-met-the-quality-targets).
+
 | Method | Correct / 149 | Duration only | Value only | Both details | Event only |
 |---|---:|---:|---:|---:|---:|
 | Plain text | 92 (61.7%) | 25 | 18 | 7 | 7 |
@@ -465,65 +496,74 @@ The [changelog](CHANGELOG.md) records targeted fixes for failure modes visible i
 
 The supplied execution output is only a progress snapshot: filing **16/150**, CESC (`106870566`), marked `needs_review`. It contains no completed aggregate metrics or before/after comparison, so it does not establish a measured score improvement. The full-run scores above remain the historical baseline; attribute any improvement to these fixes only after a comparable rerun on the same corpus, model/settings, and gold key, with all 150 filings processed and 149 eligible rows scored.
 
-**Status: Full results pending.** A dash means not yet reported, not zero. Keep partial runs in the executive summary. Fill in a row only after accounting for all 150 filings and scoring the 149 eligible cases against the same answer key.
+**Status: Partial full results at git 093ea01.** Five of the six notebook configurations have completed full runs with Plain Text, Vector DB, and Graph DB. Qwen 3.5 9B without draft has no completed run. A dash means not yet reported, not zero. Keep partial runs in the executive summary. Fill in a row only after accounting for all 150 filings and scoring the 149 eligible cases against the same answer key.
 
 ### Sections to update after all full runs
 
-Once all four model configurations have completed Plain Text, Vector DB, and Graph DB (12 comparisons), review the saved JSON and HTML reports. Confirm that each run accounts for all 150 filings and scores the 149 eligible cases against the same gold key. Check for differences in model settings, code version, and hardware before comparing runs.
+Once all six model configurations have completed Plain Text, Vector DB, and Graph DB (18 comparisons), review the saved JSON and HTML reports. Confirm that each run accounts for all 150 filings and scores the 149 eligible cases against the same gold key. Check for differences in model settings, code version, and hardware before comparing runs.
 
-- [ ] **Run record and [quality targets](#which-combinations-met-the-quality-targets):** Record report IDs, model settings, code and gold-key versions, and exceptions. Fill the results table and mark which combinations met both quality targets.
+- [x] **Run record and [quality targets](#which-combinations-met-the-quality-targets):** Record report IDs, model settings, code and gold-key versions, and exceptions. Fill the results table and mark which combinations met both quality targets.
 - [ ] **[Executive summary](#executive-summary):** Lead with the full-run findings. Keep small-sample results clearly labeled as historical rather than mixing them with full-run scores.
 - [ ] **[Gemma extraction audit](#gemma-extraction-audit) and [observations](#what-explained-the-differences):** Compare the extraction fix with the pre-change baseline on the same gold key. Record corrected and regressed rows, accuracy and runtime changes, and unresolved cases. Attribute a change to the fix only when other relevant settings were held constant.
-- [ ] **[Method choice](#which-method-is-best-suited-to-this-use-case) and [final recommendation](#final-recommendation):** Revisit the provisional Vector DB recommendation using all full runs. Explain the accuracy, retention, and runtime trade-offs, and state explicitly if no combination is ready for production.
+- [x] **[Method choice](#which-method-is-best-suited-to-this-use-case) and [final recommendation](#final-recommendation):** Revisit the provisional Vector DB recommendation using all full runs. Explain the accuracy, retention, and runtime trade-offs, and state explicitly if no combination is ready for production.
 - [ ] **Status:** Replace the pending status only after the reports, tables, and recommendations have been reviewed.
 
-**Run record:** Dates and report IDs: — · Hardware: — · Model tags and drafting settings: — · Prompt/code version: — · Context limit: — · Corpus and answer-key versions: — · Exceptions or failed filings: —
+**Run record (git 093ea01):** Dates and report IDs: runs dated 2026-12-14 to 2026-12-15 UTC. Qwen 3.5 9B Q8 draft `47b841cb5e1e47c6919f94b59d80c47c`; Gemma 4 E4B draft `9358277f55c24728aa1be10a3dbcc9ea`; Gemma 4 E4B fine-tuned `186863a7fa134d5db6e67b46cc681baf`; LFM3 1.7B via HF `1629b84e929443b3a5967e941f91067b`; LFM3-Omni 2B `371e33b4be244230b9a3092074feea00`. · Hardware: Windows 10 (10.0.26300), AMD64 CPU with 16 logical processors, RTX 4060 Laptop GPU; Python 3.11.9; Ollama 0.40.22. · Model tags and drafting settings: `qwen35-9b-q8-draft-f27n50:latest`, `gemma-4-E4B-it-draft:Q4_K_M`, `hf.co/maxh8086/gemma-stock-market-expert:IQ4_XS`, `lfm3-hf`, `hf.co/LiquidAI/LFM3-Omni-2B-GGUF:Q4_K_M`; draft settings beyond the tag are not recorded. · Prompt/code version: git 093ea01; prompt version not recorded. · Context limit: 32,768 tokens; temperature 0; 1,200 generated tokens per call; batch size 1; embedding model `sentence-transformers/all-MiniLM-L6-v2`. · Corpus and answer-key versions: 149 scored rows per method; gold-key version not recorded (the run records `gold_key_available: true` only). · Exceptions or failed filings: one extraction error per method; model errors in fine-tuned Gemma (5, 6, 7 for Plain Text, Vector DB, Graph DB) and LFM3-Omni (2, 3, 3); invalid structured responses in fine-tuned Gemma (41, 52, 53) and LFM3-Omni (8, 6, 6).
 
 ### Which combinations met the quality targets?
 
 The targets are **at least 95% fully correct filings** and **at least 98% of real orders retained**. Report percentages for accuracy, retention and review. Score amount and execution time only on orders in the answer key. Use the same timing and memory measurement for every row.
 
-| Model | Evidence | Fully correct | Orders retained | Event correct | Amount correct | Execution time correct | Needs review | Seconds/filing | Peak GPU memory (GiB) |
+Results are for git 093ea01 on 149 scored rows per method. Status counts sum to 150 per method, including one extraction error. Gemma 4 E4B fine-tuned and LFM3-Omni also had model errors (5 to 7 and 2 to 3 per method; see the run record above).
+
+| Model | Evidence | Fully correct | Orders retained | Event correct | Amount correct | Execution time correct | Needs review | Seconds/filing | Peak GPU memory (MiB) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Gemma 4 E4B draft | Plain text | — | — | — | — | — | — | — | — |
-| Gemma 4 E4B draft | Vector DB | — | — | — | — | — | — | — | — |
-| Gemma 4 E4B draft | Graph DB | — | — | — | — | — | — | — | — |
-| Qwen 3.5 9B | Plain text | — | — | — | — | — | — | — | — |
-| Qwen 3.5 9B | Vector DB | — | — | — | — | — | — | — | — |
-| Qwen 3.5 9B | Graph DB | — | — | — | — | — | — | — | — |
-| Qwen 3.5 9B draft | Plain text | — | — | — | — | — | — | — | — |
-| Qwen 3.5 9B draft | Vector DB | — | — | — | — | — | — | — | — |
-| Qwen 3.5 9B draft | Graph DB | — | — | — | — | — | — | — | — |
-| LFM3-Omni 2B | Plain text | — | — | — | — | — | — | — | — |
-| LFM3-Omni 2B | Vector DB | — | — | — | — | — | — | — | — |
-| LFM3-Omni 2B | Graph DB | — | — | — | — | — | — | — | — |
+| Gemma 4 E4B draft | Plain text | 65.1% | 100.0% | 96.0% | 82.0% | 77.4% | 6.0% | 8.9 | 6,389 |
+| Gemma 4 E4B draft | Vector DB | 60.4% | 97.7% | 94.0% | 82.7% | 75.9% | 10.0% | 8.5 | 7,517 |
+| Gemma 4 E4B draft | Graph DB | 69.1% | 100.0% | 96.0% | 85.7% | 82.0% | 10.7% | 8.3 | 7,510 |
+| Gemma 4 E4B fine-tuned (IQ4_XS) | Plain text | 75.2% | 96.2% | 94.0% | 82.7% | 91.0% | 19.3% | 48.2 | 4,782 |
+| Gemma 4 E4B fine-tuned (IQ4_XS) | Vector DB | 69.1% | 94.0% | 89.9% | 85.0% | 82.7% | 24.7% | 46.8 | 4,422 |
+| Gemma 4 E4B fine-tuned (IQ4_XS) | Graph DB | 71.8% | 92.5% | 88.6% | 84.2% | 85.0% | 20.7% | 43.8 | 4,434 |
+| Qwen 3.5 9B (no draft) | All methods | No completed run at 093ea01 | — | — | — | — | — | — | — |
+| Qwen 3.5 9B Q8 draft | Plain text | 79.9% | 97.0% | 95.3% | 90.2% | 88.7% | 18.0% | 53.8 | 6,624 |
+| Qwen 3.5 9B Q8 draft | Vector DB | 74.5% | 97.0% | 94.0% | 88.7% | 85.7% | 17.3% | 56.7 | 5,646 |
+| Qwen 3.5 9B Q8 draft | Graph DB | 77.9% | 96.2% | 94.0% | 89.5% | 89.5% | 23.3% | 52.1 | 5,399 |
+| LFM3 1.7B (HF) | Plain text | 47.0% | 96.2% | 85.9% | 77.4% | 69.2% | 22.0% | 7.1 | 1,885 |
+| LFM3 1.7B (HF) | Vector DB | 50.3% | 98.5% | 87.9% | 78.2% | 69.9% | 26.0% | 8.3 | 1,974 |
+| LFM3 1.7B (HF) | Graph DB | 45.6% | 97.0% | 86.6% | 70.7% | 70.7% | 30.7% | 8.0 | 1,760 |
+| LFM3-Omni 2B Q4_K_M | Plain text | 33.6% | 97.7% | 87.2% | 63.2% | 55.6% | 12.0% | 11.7 | 7,542 |
+| LFM3-Omni 2B Q4_K_M | Vector DB | 31.5% | 98.5% | 87.9% | 59.4% | 54.1% | 10.0% | 8.9 | 7,510 |
+| LFM3-Omni 2B Q4_K_M | Graph DB | 32.2% | 97.7% | 87.2% | 61.7% | 54.1% | 16.0% | 6.8 | 7,510 |
 
 ### Model review and recommendation for this use case
 
-**Gemma 4 E4B draft is the only model configuration with saved full-corpus V5 results and is the recommended baseline for the next filing-extraction pilot.** It has not been shown to beat Qwen or LFM3-Omni. This review applies only to this benchmark: identifying incoming orders in stock-exchange filings and extracting their INR value and execution duration. It is not a general model ranking.
+**No configuration met both targets at git 093ea01, so no production choice is ready. Gemma 4 E4B draft with Graph DB is the working configuration for the next controlled pilot.** It scored 69.1% fully correct, 100.0% real-order retention, 8.3 seconds per filing, and 0 invalid structured responses. Qwen 3.5 9B Q8 draft has the highest accuracy (79.9% with Plain Text), but its runs took 129.5 to 140.7 minutes, about 6 to 7 times the Gemma draft runs. Four runs met the 98% retention target (Gemma draft Plain Text and Graph DB at 100.0%, LFM3 1.7B Vector DB and LFM3-Omni Vector DB at 98.5%), but none met the 95% fully correct target. This review applies only to this benchmark: identifying incoming orders in stock-exchange filings and extracting their INR value and execution duration. It is not a general model ranking.
 
-| Model configuration | Available full-corpus evidence | Recommendation |
+| Model configuration | Available full-corpus evidence (093ea01) | Recommendation |
 |---|---|---|
-| Gemma 4 E4B draft | The latest saved full run, rescored against the current gold key, scored **92/149 (61.7%)** on Plain Text, **97/149 (65.1%)** on Vector DB, and **96/149 (64.4%)** on Graph DB. | Use as the measured baseline. Pair it with Vector DB for the next pilot; the one-row lead over Graph DB is provisional, and none of the methods met the 95% accuracy target. |
-| Qwen 3.5 9B without draft | No comparable full V5 result saved. | Run first as the challenger to Gemma; compare models on each matched retrieval method rather than comparing their best scores from different methods. |
-| Qwen 3.5 9B with draft | No comparable full V5 result saved. | Compare with non-draft Qwen for accuracy, regressions, elapsed time, and memory. Attribute differences to drafting only if the main model, quantization, and other settings match. |
-| LFM3-Omni 2B | No comparable full V5 result saved. | Evaluate as a smaller alternative. Prefer it only if measured savings justify any quality trade-off for this task. |
+| Gemma 4 E4B draft | Graph DB: 69.1% fully correct, 100.0% retained, 20.6 minutes. Plain Text: 65.1% and 100.0%. Vector DB: 60.4% and 97.7%. | Working configuration with Graph DB. Plain Text has the same retention and is 4.0 points lower, within noise. Fails the 95% fully correct target. |
+| Gemma 4 E4B fine-tuned (IQ4_XS) | Plain Text: 75.2% and 96.2%. Vector DB: 69.1% and 94.0%. Graph DB: 71.8% and 92.5%. 41 to 53 invalid structured responses. | Not recommended as measured: retention is below 98% for all three methods, and invalid responses are frequent. |
+| Qwen 3.5 9B (no draft) | No completed run at 093ea01. | Run next for a like-for-like comparison with the Qwen draft run, after confirming the model tag. |
+| Qwen 3.5 9B Q8 draft | Plain Text: 79.9% and 97.0%. Graph DB: 77.9% and 96.2%. Vector DB: 74.5% and 97.0%. Runs took 129.5 to 140.7 minutes and 5,399 to 6,624 MiB. | Highest measured accuracy, but about 6 to 7 times the runtime of the Gemma draft runs. Fails both targets. |
+| LFM3 1.7B (HF) | Vector DB: 50.3% and 98.5%. Plain Text: 47.0% and 96.2%. Graph DB: 45.6% and 97.0%. 7.1 to 8.3 seconds per filing. | Low runtime, but 45.6% to 50.3% fully correct is not competitive on accuracy. |
+| LFM3-Omni 2B Q4_K_M | Plain Text: 33.6%. Vector DB: 31.5%. Graph DB: 32.2%. Graph DB was the fastest 093ea01 run (17.0 minutes). | Lowest accuracy of the six. Not recommended as measured. |
 
-To name a winner, compare all four configurations on the same 149 eligible rows, with the same gold key, evidence method, and extraction settings. Compare combined row accuracy and real-order retention first, then review rate, elapsed time, and memory. Keep the historical Gemma run separate from any rerun with the new evidence-validation code.
+To name a winner, compare all six configurations on the same 149 eligible rows, with the same gold key, evidence method, and extraction settings. Compare combined row accuracy and real-order retention first, then review rate, elapsed time, and memory. Keep the historical Gemma run separate from any rerun with the new evidence-validation code.
 
 ### What explained the differences?
 
 | Question | Observation to record | Finding and supporting filing or report ID |
 |---|---|---|
-| Did retrieval help? | For each model, compare Vector DB and Graph DB with plain text. Count filings corrected and newly missed, and show which passage made the difference. | — |
-| Did drafting help? | For each evidence method, compare Qwen time per filing, accuracy and review rate with and without drafting. | — |
-| Did grounding and follow-up searches help? | Give an example of a supported correction and an unresolved case. Separate search counts from verified corrections; note whether a controlled comparison was run. | — |
-| Why did answers disagree with the key? | Separate missing evidence, misread roles or dates, numeric formatting, currency or scale errors, and disputed answer-key entries. | — |
-| What did the extra accuracy cost? | Compare elapsed time, memory and human reviews among configurations that met both targets. | — |
+| Did retrieval help? | For each model, compare Vector DB and Graph DB with plain text. Count filings corrected and newly missed, and show which passage made the difference. | Graph DB was within 4.0 points of Plain Text in all five completed configurations (-3.4 to +4.0). Vector DB was lower than Plain Text in four (-2.1 to -6.1) and higher only for LFM3 1.7B (+3.3). Corrected and newly missed filings are not recorded. Runs: 47b841cb, 9358277f, 186863a7, 1629b84e, 371e33b4. |
+| Did drafting help? | For each evidence method, compare Qwen time per filing, accuracy and review rate with and without drafting. | Not testable at 093ea01: there is no completed Qwen run without draft. The Q8 draft runs took 52.1 to 56.6 seconds per filing. |
+| Did grounding and follow-up searches help? | Give an example of a supported correction and an unresolved case. Separate search counts from verified corrections; note whether a controlled comparison was run. | Quote validity was 94.4% to 97.6% for Gemma draft. The Gemma draft Graph DB run made 76 ReAct searches and 0 adjudication calls. No controlled comparison with search disabled was run, and no supported correction example is recorded here. |
+| Why did answers disagree with the key? | Separate missing evidence, misread roles or dates, numeric formatting, currency or scale errors, and disputed answer-key entries. | Not recorded: the saved results do not split disagreements by cause. The needs-review count gives a starting list, for example 16 of 149 for Gemma draft Graph DB. |
+| Did structured output fail? | Count invalid structured responses for each run. | Invalid structured responses: Gemma 4 E4B fine-tuned 41, 52 and 53 (Plain Text, Vector DB, Graph DB); LFM3-Omni 8, 6 and 6. All other 093ea01 runs had 0. |
+| What did the extra accuracy cost? | Compare elapsed time, memory and human reviews among configurations that met both targets. | No configuration met both targets, so there is no set to compare. Qwen Q8 draft Plain Text (79.9%) took 53.8 seconds per filing and 6,624 MiB; Gemma draft Graph DB (69.1%) took 8.3 seconds per filing and 7,510 MiB. |
 
 ### Final recommendation
 
-- **Decision:** Recommend [model + evidence method] for [use case], or explain why none met both targets.
-- **Evidence:** Compared with [baseline], it got [count] more filings fully right, missed [count] real orders and required [count] human reviews at [seconds] per filing.
-- **Remaining risks:** [Cases requiring human review, unresolved answer-key questions and limits of the comparison.]
-- **Next step:** [One change to test, the comparison to run and the result that would change the decision.]
+- **Decision:** No configuration met both targets at git 093ea01. Use Gemma 4 E4B draft with Graph DB as the working configuration for the next controlled pilot, not as a production choice.
+- **Evidence:** Compared with Gemma 4 E4B draft with Plain Text, Graph DB got 6 more filings fully right (103 against 97 of 149; 69.1% against 65.1%, within noise). Real-order retention was 100.0% for both; the missed-order count is not recorded. It had 16 needs-review filings against 9, at 8.3 seconds per filing against 8.9.
+- **Remaining risks:** No configuration reaches 95% fully correct, and the working configuration leaves 16 of 149 filings for human review. The answer-key version is not recorded. Qwen without draft has not run at this revision. Run d69befca at e68036d is not comparable with the 093ea01 runs.
+- **Next step:** Run Qwen 3.5 9B without draft at git 093ea01 on the same gold key and evidence methods. Change the decision if any configuration reaches 95% fully correct, or if a configuration matches Qwen Q8 draft accuracy (79.9%) at about 8 seconds per filing.

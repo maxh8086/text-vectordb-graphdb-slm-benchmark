@@ -1,5 +1,9 @@
 # Changelog
 
+## v5.0.5
+
+- S0b gold: FX values for SUBEXLTD, STLTECH, HLEGLAS at the filing-date table rate; REPL fields row filled from the scanned PDF; README labelling rule against blank rows; completeness test for the gold key. Branch `fix/v5.0.5-s0b-gold`.
+
 ## v5.0.4
 
 - Amount verification accepts multi-amount quotes, `+` before scale, scale in words and table-header scale (POWERMECH, ATLANTAELE, NEWGEN, KNRCON, BAJEL, VASCONEQ). Branch `fix/v5.0.4-post-processing`.

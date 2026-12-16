@@ -232,5 +232,43 @@ class EvaluationMetricsTests(unittest.TestCase):
         self.assertEqual(summary["duration_presence_confusion_matrix"]["gold_labels"], ["present", "absent"])
 
 
+class GoldKeyCompletenessTests(unittest.TestCase):
+    CORPORA = Path(__file__).resolve().parents[1] / "data/corpora"
+
+    def _rows(self, name):
+        import csv
+
+        with open(self.CORPORA / name, encoding="utf-8-sig", newline="") as handle:
+            return list(csv.DictReader(handle))
+
+    def test_fields_rows_have_no_blank_cells(self):
+        for row in self._rows("evaluation_key_fields.csv"):
+            for column, value in row.items():
+                if column is None:
+                    continue
+                self.assertTrue(
+                    (value or "").strip(),
+                    f"seq_id {row.get('seq_id')} has a blank cell in column {column}",
+                )
+
+    def test_key_rows_have_event_and_eligibility(self):
+        required = ("split", "seq_id", "symbol", "event", "score_eligible")
+        for row in self._rows("evaluation_key.csv"):
+            for column in required:
+                self.assertTrue(
+                    (row.get(column) or "").strip(),
+                    f"seq_id {row.get('seq_id')} has a blank {column}",
+                )
+
+    def test_fields_and_key_cover_same_seq_ids(self):
+        fields_ids = {row["seq_id"].strip() for row in self._rows("evaluation_key_fields.csv")}
+        key_ids = {
+            row["seq_id"].strip()
+            for row in self._rows("evaluation_key.csv")
+            if row["score_eligible"].strip().lower() == "true"
+        }
+        self.assertTrue(key_ids <= fields_ids, f"scored key seq_ids missing from fields: {sorted(key_ids - fields_ids)}")
+
+
 if __name__ == "__main__":
     unittest.main()

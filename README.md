@@ -449,6 +449,16 @@ For Kaggle, the `v4-text-image` branch must be available on the public GitHub re
 
 If a full Gemma run restarts the kernel, pull the latest Gemma notebook from `v4-text-image` before retrying. Older Kaggle copies that embed the pipeline do not pick up the fixes by rerunning setup. The ingestion cell logs the filename before processing it and reuses completed filings when rerun against the same database. If it restarts again, check the run log for the last cell and filename printed.
 
+
+All three paths extract an explicitly stated order or contract amount independently of the event label and event citation. This includes earlier awards and buyer-side contracts, not aggregate order-book or unrelated figures. The trace separates the numeric amount from its qualifier (`exact`, `approximate`, `lower_bound`, `upper_bound`, `range`, or `other`); a qualified single figure stays numeric without being treated as exact. INR conversion requires the number to be present in the evidence. A range without a single stated figure and an undisclosed amount stay blank.
+
+## Run on Kaggle
+
+Open or import the v3 notebook into a private Kaggle notebook. Enable a GPU accelerator and Internet in the notebook settings, then select **Save Version → Save & Run All**. The setup clones the public project (including the corpus) into temporary storage and starts Ollama. Review the run logs on Kaggle if the version fails.
+
+The Gemma and Qwen draft notebooks retry transient Ollama `/api/tags` failures up to three attempts total. If setup still fails in an interactive session, check the Ollama log in the error output, then rerun only the setup cell rather than restarting the session. A per-filing `extraction_error` is different: the filing is recorded without an inference call, and the other filings continue.
+
+
 If `kaggle kernels push -p .` returns `401 Unauthorized`, the upload was rejected before the notebook ran. Check that `kaggle kernels list --mine` shows the notebook under the intended account and that the owner in `kernel-metadata.json` matches that account. If authentication fails, refresh your credentials through Kaggle Settings and use the credential format supported by your CLI version. On Windows, keep the legacy `kaggle.json` in `%USERPROFILE%\.kaggle` (unless `KAGGLE_CONFIG_DIR` overrides it); the Linux `chmod 600` command is not required. Do not paste or commit the key. If listing works but pushing still returns 401, use the Kaggle web editor while signed into the owner account.
 
 ## Run locally

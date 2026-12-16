@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import csv
 import hashlib
 import re
@@ -254,44 +253,17 @@ def write_evaluation_key(rows: list[dict[str, str]], output_path: Path) -> None:
         writer.writerows(rows)
 
 
+REFUSAL = (
+    "Refusing to run: this script is retired for the V5 schema (X6). It rebuilds the key from the "
+    "old split answer-key files and would overwrite the hand-reviewed gold fills in "
+    "data/corpora/evaluation_key.csv. Edit the key directly and record changes in data/corpora/README.txt."
+)
+
+
 def main() -> int:
-    """Parse paths, regenerate the key, and report only verified row counts."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-root", required=True, type=Path)
-    parser.add_argument("--corpus-dir", required=True, type=Path)
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--merge-manifest", action="append", type=Path, default=[])
-    args = parser.parse_args()
-
-    source_root = args.source_root.expanduser().resolve()
-    corpus_dir = args.corpus_dir.expanduser().resolve()
-    manifest_path = corpus_dir / "manifest.csv"
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"Corpus manifest not found: {manifest_path.name}")
-
-    if args.merge_manifest:
-        merged_count = merge_corpus_manifests(
-            manifest_path,
-            [path.expanduser().resolve() for path in args.merge_manifest],
-            corpus_dir,
-        )
-        print(f"Merged manifests into {manifest_path.name}: {merged_count} unique filings")
-    rows = build_evaluation_rows(manifest_path, source_root)
-    output_path = args.output.expanduser().resolve() if args.output else corpus_dir / "evaluation_key.csv"
-    write_evaluation_key(rows, output_path)
-
-    scored_counts = {
-        split: sum(
-            row["split"] == split and row["score_eligible"] == "true"
-            for row in rows
-        )
-        for split in EXPECTED_SCORED_ROWS
-    }
-    excluded = [row["seq_id"] for row in rows if row["score_eligible"] == "false"]
-    print(f"Wrote {len(rows)} labels ({sum(scored_counts.values())} scored): {output_path}")
-    print(f"Scored rows by split: {scored_counts}")
-    print(f"Excluded unreadable source rows: {', '.join(excluded) if excluded else 'none'}")
-    return 0
+    """Refuse to run. The script is retired (X6); it never writes the key."""
+    print(REFUSAL)
+    return 2
 
 
 if __name__ == "__main__":

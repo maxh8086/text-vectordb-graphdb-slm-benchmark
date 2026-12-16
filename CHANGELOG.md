@@ -1,5 +1,9 @@
 # Changelog
 
+## v5.0.9
+
+- S0c gate, post-gate data work: D4 relabels on seven rows (contract_value and currency from the filings: POWERMECH, SAIPARENT, NEWGEN, HFCL x2, IONEXCHANG, RITES); SEAMEC 106471487 reverted to `other` (LoA issued to a subcontractor, not received); D9 held-out set decided (frozen 35 filings, labeller Sonnet); sidecar `evaluation_key_alt_amounts.csv` for six rows (not scored); pre-X4 snapshot kept local (git-ignored); X1 characterization tests (tests/test_characterization_schema.py); X6 regenerate_evaluation_key.py retired (refuses to run). Scoring unchanged on run 47b841cb (121/113/118). Branch `feat/v5.0.9-d4-gold-sidecar-x1-x6`.
+
 ## v5.0.8
 
 - Run-history page: `{latest_headers}` and `{delta_headers}` were printed as literal text because two `<h2>` strings lacked the f-prefix (scripts/build_run_history.py). Regression asserts added to tests/test_run_history.py. Branch `fix/v5.0.8-run-history-fstring`.

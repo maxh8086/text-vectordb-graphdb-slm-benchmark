@@ -364,10 +364,12 @@ def retrieve_order_evidence(
     corpus,
     document: dict[str, str],
     max_nodes: int = 24,
-    max_chars: int = 18000,
+    max_chars: int | None = None,
     query_terms: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch and rank candidate passages from one filing without mixing issuers."""
+    if max_chars is None:
+        max_chars = config.MAX_EVIDENCE_CHARS_PER_CALL
     if max_nodes < 1 or max_chars < 1:
         raise ValueError("max_nodes and max_chars must both be positive")
 

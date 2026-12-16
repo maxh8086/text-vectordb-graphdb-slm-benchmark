@@ -1256,7 +1256,7 @@ def _merge_evidence(
     for row in [*additional, *original]:
         node_id = row.get("node_id")
         text = str(row.get("text") or "")
-        if not node_id or node_id in seen or not text or len(text) > 18000 - used_chars:
+        if not node_id or node_id in seen or not text or len(text) > config.MAX_EVIDENCE_CHARS_PER_CALL - used_chars:
             continue
         merged.append(row)
         seen.add(node_id)
